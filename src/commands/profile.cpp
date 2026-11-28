@@ -131,8 +131,8 @@ dpp::task<void> profile_command::route(const dpp::slashcommand_t &event)
 			auto modified = std::filesystem::last_write_time(path, ec);
 			if (!ec) {
 				embed.set_image(
-					"https://premium.ssod.org/portraits/" + filename +
-					"?v=" + std::to_string(modified.time_since_epoch().count())
+					((config::exists("dev") && config::get("dev") == true) ? "https://dev-premium.ssod.org/portraits/" : "https://premium.ssod.org/portraits/")
+					+ filename + "?v=" + std::to_string(modified.time_since_epoch().count())
 				);
 			}
 		}
