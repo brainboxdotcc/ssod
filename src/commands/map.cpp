@@ -41,7 +41,7 @@ dpp::task<void> map_command::route(const dpp::slashcommand_t &event)
 			.proxy_url = "",
 		})
 		.set_colour(EMBED_COLOUR)
-		.set_image("https://images.ssod.org/resource/map.jpg")
+		.set_image("https://images.ssod.org/resource/map.webp")
 		.set_description("");
 	event.reply(dpp::message()
 		.add_embed(embed)
