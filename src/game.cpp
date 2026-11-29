@@ -101,12 +101,15 @@ dpp::task<void> death(player& p, component_builder& cb) {
 	p.in_pvp_picker = false;
 
 	const bool standalone = p.event.command.token.starts_with("ssod_");
+	const bool web = standalone && ssod::standalone::is_web(p.event.command.usr.id);
+	const bool upsell = !standalone || web;
+
 	time_t when = RESURRECT_SECS;
 	std::string toast;
 
 	toast += "# " + tr("DED", p.event) + "\n\n";
 
-	if (!standalone) {
+	if (upsell) {
 		if (!p.event.command.entitlements.empty()) {
 			when = RESURRECT_SECS_PREMIUM;
 		} else {
@@ -125,10 +128,13 @@ dpp::task<void> death(player& p, component_builder& cb) {
 		time(nullptr) > p.last_resurrect + when;
 
 	if (can_resurrect) {
-		toast += tr(
-			standalone ? "STANDALONE_DEATH_EXPLAIN" : "DEATH_EXPLAIN",
-			p.event
-		);
+		if (web) {
+			toast += tr("WEB_DEATH_EXPLAIN", p.event);
+		} else if (standalone) {
+			toast += tr("STANDALONE_DEATH_EXPLAIN", p.event);
+		} else {
+			toast += tr("DEATH_EXPLAIN", p.event);
+		}
 
 		cb.add_component(dpp::component()
 			.set_type(dpp::cot_button)
@@ -139,7 +145,7 @@ dpp::task<void> death(player& p, component_builder& cb) {
 		);
 	} else {
 		toast += tr(
-			standalone ? "STANDALONE_RESURRECT_NOT_AVAILABLE" : "RESURRECT_NOT_AVAILABLE",
+			upsell ? "RESURRECT_NOT_AVAILABLE" : "STANDALONE_RESURRECT_NOT_AVAILABLE",
 			p.event,
 			dpp::utility::timestamp(
 				p.last_resurrect + when,
@@ -147,7 +153,7 @@ dpp::task<void> death(player& p, component_builder& cb) {
 			)
 		);
 
-		if (!standalone && when == RESURRECT_SECS_PREMIUM) {
+		if (upsell && when == RESURRECT_SECS_PREMIUM) {
 			toast += sprite::diamond.get_mention() + " ";
 			toast += tr("PREMIUM_RESURRECT", p.event);
 		}

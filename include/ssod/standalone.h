@@ -80,6 +80,13 @@ public:
 	static bool is_connected(dpp::snowflake user_id);
 
 	/**
+	 * @brief Return true if the user is logged in via PWA
+	 * @param user_id User id
+	 * @return True if user is logging in via PWA
+	 */
+	static bool is_web(dpp::snowflake user_id);
+
+	/**
 	 * @brief Retrieve the Steam ID associated with a connected app session
 	 * @param user_id The player's user ID
 	 * @return The SteamID64, or zero if unavailable or disconnected

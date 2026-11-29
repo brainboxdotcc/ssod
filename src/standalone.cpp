@@ -672,4 +672,18 @@ bool standalone::first_start(dpp::snowflake user_id) {
 	return true;
 }
 
+bool standalone::is_web(dpp::snowflake user_id) {
+	std::lock_guard lock(connections_mutex);
+
+	auto it = connections.find(static_cast<uint64_t>(user_id));
+
+	if (it == connections.end() || !it->second->connected()) {
+		return false;
+	}
+
+	auto state = it->second->getContext<client>();
+
+	return state && state->source == src_web;
+}
+
 }
