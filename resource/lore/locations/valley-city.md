@@ -2,6 +2,8 @@ Valley City lies within one of the safer passes through the Deathdrop Mountains,
 
 The lighthouse overlooking the docks is one of the city's most prominent landmarks. Its light guides vessels along the Larret, and the creaking of its turning mechanism can be heard from the surrounding streets. Below it, timber jetties extend into the river, where boats of various sizes moor to load and unload their cargo. Cranes, ropes, barrels and wooden crates occupy much of the waterfront.
 
+The river port is operated by the Port Authority, by far the largest and wealthiest trade guild in Valley City. The Authority levies dues on all cargo entering or leaving the city through its docks, making a sizeable profit from the constant movement of goods along the Larret. Merchants who attempt to conceal their cargo or leave without settling their port fees do so at considerable risk. The Authority is known to employ mercenaries to pursue those who owe it money, even beyond the city walls. Leaving Valley City does not mean leaving one's debts behind.
+
 At the northern end of Gate Street stands an imposing stone bridge spanning the Larret in a single great arch. Built high above the water, it allows sizeable vessels to pass beneath without obstructing river traffic. A second entrance to the city lies in the southern wall, opening directly onto Market Lane.
 
 The streets of Valley City are paved with worn and uneven stone. Although the main roads follow a roughly organised pattern, the buildings along them vary considerably in size, height and construction. Timber-framed houses stand alongside older stone buildings, with patched roofs, overhanging upper storeys and narrow gaps between neighbouring properties.
