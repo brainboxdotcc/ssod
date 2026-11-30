@@ -1,9 +1,17 @@
-Dragonbone City, situated in the far northwest of Utopia with the ominous Forest of Night lying to the east, presents a unique and unsettling atmosphere. The city's architecture, built with an eerie combination of ancient stones and materials seemingly hewn from dragon bones, adds an otherworldly touch to the landscape.
+Dragonbone City stands in the far northwest of Utopia, with the Forest of Night extending eastwards from the surrounding lands. The city takes its name from the enormous skeletal remains of a dragon lying close to its walls. Its towering ribs are amongst the most recognisable landmarks in northern Utopia.
 
-However, the true character of Dragonbone City lies in the dark undercurrents that flow beneath its mystical facade. The city's militia, given free rein and having crossed the line into becoming a violent secret police force, rules with an iron grip. While officially acting to maintain order, they have veered dangerously close to a coup, effectively shaping the town into a place of fear and oppression.
+Dragonbone City is a substantial fortified settlement, with stone walls, towers and closely packed buildings. Its position makes it an important centre of commerce in the northwest, although its reputation has suffered considerably in recent years as a result of the conduct of its militia.
 
-The militia's methods are brutal and unforgiving. Suspected criminals are swiftly dealt with, often without proper investigation or trial. The city's streets echo with the ominous footsteps of the enforcers, and its citizens live in a constant state of apprehension. The once-thriving marketplace now stands as a shadow of its former self, with many merchants and traders driven away by the city's oppressive atmosphere.
+Originally responsible for maintaining order and defending the city, the militia has gradually extended its authority into almost every aspect of public life. Its members operate with little effective oversight, and the distinction between a military garrison and a secret police force has become increasingly difficult to make.
 
-Surprisingly, the local lord, who should be the guardian of justice, has turned a blind eye to the militia's excesses. Rumors abound that the lord is willingly accepting bribes, allowing the militia to operate without restraint. This unholy alliance between the corrupt militia and the indifferent lord has plunged Dragonbone City into a state of lawlessness, where fear and intimidation reign supreme.
+Arrests are frequently made without proper investigation, and those accused of criminal activity cannot necessarily expect a fair trial. The militia's interpretation of the law is often more important than the law itself. Citizens have learnt to be careful about what they say in public, particularly when discussing the city's administration or the conduct of its soldiers.
 
-Visitors to Dragonbone City are advised to tread carefully, for the air is thick with tension, and the city's secrets are buried deep within its dragonbone-laden streets.
+Although Dragonbone City remains under the nominal authority of its local lord, there is considerable doubt as to where the real power lies. The lord has made little apparent effort to restrain the militia, leading to persistent allegations of corruption and bribery. Whether he is unwilling or simply unable to challenge them is a matter of considerable speculation.
+
+Trade continues within the city, but its increasingly oppressive atmosphere has discouraged some merchants from conducting business there. Those who remain must contend with the uncertainty of dealing with officials whose authority is rarely questioned and whose actions are seldom subject to investigation.
+
+The situation in Dragonbone City illustrates one of the weaknesses of the Human Empire. The considerable independence afforded to its regional rulers, coupled with the slow passage of correspondence between Utopia and the imperial capital, allows local abuses of power to persist for long periods without intervention.
+
+Dragonbone City has not formally broken with the Empire, nor has its militia openly displaced its lord. Nevertheless, the extent of its authority has brought the city dangerously close to military rule.
+
+Visitors are advised to exercise caution when dealing with the militia. Being innocent of a crime is not necessarily sufficient protection against those responsible for enforcing the law.
