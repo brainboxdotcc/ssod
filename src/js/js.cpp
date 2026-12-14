@@ -26,22 +26,227 @@
 #include "duktape.h"
 #include <ssod/paragraph.h>
 #include <ssod/database.h>
-#include <ssod/thread_pool.h>
+#include <memory>
+#include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <malloc.h>
 
 namespace js {
 
 dpp::cluster* bot = nullptr;
-std::unique_ptr<thread_pool> pool{};
+
+using yield_handler = dpp::task<duk_ret_t> (*)(duk_context*);
+
+/**
+ * @brief Per-execution sandbox context for the duktape javascript interpreter.
+ *
+ * Tracks memory allocation, cumulative interpreter execution time and the
+ * number of asynchronous operations performed by a script. Each interpreter
+ * heap has its own sandbox context, allowing concurrent script execution
+ * without shared state or locking.
+ *
+ * Time spent suspended awaiting asynchronous operations does not count
+ * towards the execution time limit.
+ */
+struct sandbox_context {
+	/**
+	 * @brief Monotonic clock used for execution time accounting
+	 */
+	using clock = std::chrono::steady_clock;
+
+	/**
+	 * @brief Maximum cumulative active interpreter execution time
+	 */
+	static constexpr auto time_limit = std::chrono::milliseconds(100);
+
+	/**
+	 * @brief Maximum memory allocated by the interpreter heap, in bytes
+	 */
+	static constexpr size_t memory_limit = 8 * 1024 * 1024;
+
+	/**
+	 * @brief Maximum number of asynchronous operations per script execution
+	 */
+	static constexpr size_t operation_limit = 512;
+
+	/**
+	 * @brief Current paragraph associated with this script execution
+	 */
+	paragraph& p;
+
+	/**
+	 * @brief Total memory currently allocated by the sandbox allocator
+	 */
+	size_t allocated = 0;
+
+	/**
+	 * @brief Number of asynchronous operations requested by the script
+	 */
+	size_t operations = 0;
+
+	/**
+	 * @brief Cumulative execution time from previous active execution periods
+	 */
+	clock::duration elapsed{};
+
+	/**
+	 * @brief Time at which the current active execution period began
+	 */
+	clock::time_point started{};
+
+	/**
+	 * @brief True whilst the interpreter is actively executing
+	 */
+	bool active = false;
+
+	/**
+	 * @brief True once the script has exceeded its execution time limit
+	 */
+	bool timed_out = false;
+
+	/**
+	 * @brief True once an allocation has been rejected due to the memory limit
+	 */
+	bool memory_exceeded = false;
+
+	/**
+	 * @brief Memory usage threshold at which a warning is logged
+	 */
+	static constexpr size_t memory_warning = memory_limit / 2;
+
+	/**
+	 * @brief True if the memory usage warning has already been logged
+	 */
+	bool memory_warned = false;
+
+	/**
+	 * @brief Check and report excessive interpreter memory usage
+	 */
+	void check_memory() {
+		if (!memory_warned && allocated > memory_warning) {
+			memory_warned = true;
+			bot->log(dpp::ll_warning, fmt::format("JS sandbox on paragraph {} using {} bytes of memory (limit: {} bytes)", p.id, allocated, memory_limit));
+		}
+	}
+
+	/**
+	 * @brief Begin or resume execution time accounting
+	 *
+	 * Called immediately before entering or resuming the interpreter.
+	 * Must not be called whilst execution is already active.
+	 */
+	void start() {
+		started = clock::now(); active = true;
+	}
+
+	/**
+	 * @brief Suspend execution time accounting
+	 *
+	 * Accumulates the duration of the current execution period.
+	 * Called when the interpreter yields or returns, ensuring that time
+	 * spent awaiting asynchronous operations is excluded.
+	 * Must only be called whilst execution is active.
+	 */
+	void stop() {
+		elapsed += clock::now() - started; active = false;
+	}
+
+	/**
+	 * @brief Check whether the script has exceeded its execution time limit
+	 *
+	 * Includes both previously accumulated execution time and the duration
+	 * of the current active execution period, if any.
+	 *
+	 * Once the timeout has been reached, subsequent calls will always
+	 * return true, preventing javascript exception handlers from bypassing
+	 * the execution time limit.
+	 *
+	 * @return true if the execution time limit has been exceeded
+	 */
+	bool expired() {
+		return timed_out = timed_out || elapsed + (active ? clock::now() - started : clock::duration{}) >= time_limit;
+	}
+};
+
+/**
+ * @brief Allocate memory and update the sandbox memory counter
+ * @param udata Sandbox context
+ * @param size Requested allocation size
+ * @return Allocated memory or nullptr on failure
+ */
+void* sandbox_alloc(void* udata, duk_size_t size) {
+	auto& state = *static_cast<sandbox_context*>(udata);
+	if (!size) {
+		return nullptr;
+	}
+	if (state.allocated >= state.memory_limit || size > state.memory_limit - state.allocated) {
+		state.memory_exceeded = true;
+		return nullptr;
+	}
+	void* ptr = std::malloc(size);
+	if (ptr) {
+		state.allocated += malloc_usable_size(ptr);
+		state.check_memory();
+	}
+	return ptr;
+}
+
+/**
+ * @brief Free memory and update the sandbox memory counter
+ * @param udata Sandbox context
+ * @param ptr Memory to free
+ */
+void sandbox_free(void* udata, void* ptr) {
+	auto& state = *static_cast<sandbox_context*>(udata);
+	if (ptr) {
+		state.allocated -= malloc_usable_size(ptr);
+		std::free(ptr);
+	}
+}
+
+/**
+ * @brief Resize memory and update the sandbox memory counter
+ * @param udata Sandbox context
+ * @param ptr Existing allocation
+ * @param size Requested allocation size
+ * @return Resized memory or nullptr on failure
+ */
+void* sandbox_realloc(void* udata, void* ptr, duk_size_t size) {
+	if (!ptr) {
+		return sandbox_alloc(udata, size);
+	}
+	if (!size) {
+		sandbox_free(udata, ptr);
+		return nullptr;
+	}
+	auto& state = *static_cast<sandbox_context*>(udata);
+	size_t old_size = malloc_usable_size(ptr);
+	size_t remaining = state.allocated - old_size;
+	if (remaining >= state.memory_limit || size > state.memory_limit - remaining) {
+		state.memory_exceeded = true;
+		return nullptr;
+	}
+	void* replacement = std::realloc(ptr, size);
+	if (replacement) {
+		state.allocated = remaining + malloc_usable_size(replacement);
+		state.check_memory();
+	}
+	return replacement;
+}
+
+extern "C" duk_bool_t check_exec_timeout(void* udata) {
+	return static_cast<sandbox_context*>(udata)->expired();
+}
 
 void sandbox_fatal(void *udata, const char *msg);
 
-class exit_exception : public std::exception {
-};
+
 
 static paragraph& duk_get_udata(duk_context* ctx) {
 	duk_memory_functions funcs;
 	duk_get_memory_functions(ctx, &funcs);
-	return *((paragraph*)funcs.udata);
+	return static_cast<sandbox_context*>(funcs.udata)->p;
 }
 
 static void define_func(duk_context* ctx, const std::string &name, duk_c_function func, int nargs) {
@@ -89,11 +294,11 @@ static duk_ret_t js_log(duk_context *cx) {
 	return 0;
 }
 
-static duk_ret_t js_tag(duk_context *cx) {
+static dpp::task<duk_ret_t> js_tag(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	std::string output;
 	if (argc < 1) {
-		return 0;
+		co_return 0;
 	}
 	for (int i = 0; i < argc; i++) {
 		output.append(duk_to_string(cx, i - argc)).append(" ");
@@ -101,16 +306,16 @@ static duk_ret_t js_tag(duk_context *cx) {
 	paragraph& p = duk_get_udata(cx);
 	if (p.id == 0) {
 		bot->log(dpp::ll_warning, "JS tag(): Cannot recursively execute a script tag inside tag()!");
-		return 0;
+		co_return 0;
 	}
-	paragraph inner = paragraph::create(output, *p.cur_player).sync_wait();
+	paragraph inner = co_await paragraph::create(output, *p.cur_player);
 
 	(*p.output) << inner.text;
 	p.links += inner.links;
 	for (const auto& nav : inner.navigation_links) {
 		p.navigation_links.push_back(nav);
 	}
-	return 0;
+	co_return 0;
 }
 
 [[maybe_unused]]
@@ -128,17 +333,10 @@ static void duk_build_object(duk_context* cx, const std::map<std::string, std::s
 	}
 }
 
-static duk_ret_t js_exit(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS exit(): incorrect number of parameters: " + std::to_string(argc));
-	}
-	throw exit_exception();
-}
 
-void init(dpp::cluster& _bot, size_t thread_pool_size) {
+
+void init(dpp::cluster& _bot) {
 	bot = &_bot;
-	pool = std::make_unique<thread_pool>(thread_pool_size);
 }
 
 static duk_ret_t js_get_name(duk_context *cx) {
@@ -439,45 +637,51 @@ static duk_ret_t js_get_mana_tick(duk_context *cx) {
 	return 1;
 }
 
-static duk_ret_t js_get_key(duk_context *cx) {
+static dpp::task<duk_ret_t> js_get_key(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 1) {
 		bot->log(dpp::ll_warning, "JS get_key: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	const char* key = duk_get_string(cx, 0);
+	if (!key) {
+		co_return 0;
+	}
 	paragraph& p = duk_get_udata(cx);
-	auto rs = db::query("SELECT kv_value FROM kv_store WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
+	auto rs = co_await db::co_query("SELECT kv_value FROM kv_store WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
 	if (rs.empty()) {
 		duk_push_string(cx, "");
 	} else {
 		duk_push_string(cx, rs[0].at("kv_value").c_str());
 	}
-	return 1;
+	co_return 1;
 }
 
-static duk_ret_t js_delete_key(duk_context *cx) {
+static dpp::task<duk_ret_t> js_delete_key(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 1) {
 		bot->log(dpp::ll_warning, "JS delete_key: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	const char* key = duk_get_string(cx, 0);
+	if (!key) {
+		co_return 0;
+	}
 	paragraph& p = duk_get_udata(cx);
-	db::query("DELETE FROM kv_store WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
-	return 0;
+	co_await db::co_query("DELETE FROM kv_store WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
+	co_return 0;
 }
 
 
-static duk_ret_t js_set_key(duk_context *cx) {
+static dpp::task<duk_ret_t> js_set_key(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 2) {
 		bot->log(dpp::ll_warning, "JS set_key: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	if (!duk_is_string(cx, 0)) {
 		bot->log(dpp::ll_warning, "JS set_key: parameter 1 is not a string");
-		return 0;
+		co_return 0;
 	}
 	std::string v;
 	if (duk_is_string(cx, -1)) {
@@ -488,9 +692,12 @@ static duk_ret_t js_set_key(duk_context *cx) {
 		v = fmt::format("{0:f}", value);
 	}
 	const char* key = duk_get_string(cx, 0);
+	if (!key) {
+		co_return 0;
+	}
 	paragraph& p = duk_get_udata(cx);
-	db::query("INSERT INTO kv_store (user_id, kv_key, kv_value) VALUES(?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", { p.cur_player->event.command.usr.id, key, v, v });
-	return 0;
+	co_await db::co_query("INSERT INTO kv_store (user_id, kv_key, kv_value) VALUES(?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", { p.cur_player->event.command.usr.id, key, v, v });
+	co_return 0;
 }
 
 static duk_ret_t js_toast(duk_context *cx) {
@@ -1043,20 +1250,20 @@ static duk_ret_t js_add_rations(duk_context *cx) {
 	return 0;
 }
 
-static duk_ret_t js_add_experience(duk_context *cx) {
+static dpp::task<duk_ret_t> js_add_experience(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 1) {
 		bot->log(dpp::ll_warning, "JS add_experience: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	if (!duk_is_number(cx, 0)) {
 		bot->log(dpp::ll_warning, "JS add_experience: parameter 1 is not a number");
-		return 0;
+		co_return 0;
 	}
 	long new_value = (long)duk_get_number(cx, 0);
 	paragraph& p = duk_get_udata(cx);
-	p.cur_player->blocking_add_experience(new_value);
-	return 0;
+	co_await p.cur_player->add_experience(new_value);
+	co_return 0;
 }
 
 static duk_ret_t js_add_notoriety(duk_context *cx) {
@@ -1091,45 +1298,51 @@ static duk_ret_t js_add_mana(duk_context *cx) {
 	return 0;
 }
 
-static duk_ret_t js_get_ach_key(duk_context *cx) {
+static dpp::task<duk_ret_t> js_get_ach_key(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 1) {
 		bot->log(dpp::ll_warning, "JS get_ach_key: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	const char* key = duk_get_string(cx, 0);
+	if (!key) {
+		co_return 0;
+	}
 	paragraph& p = duk_get_udata(cx);
-	auto rs = db::query("SELECT kv_value FROM achievements_kv WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
+	auto rs = co_await db::co_query("SELECT kv_value FROM achievements_kv WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
 	if (rs.empty()) {
 		duk_push_string(cx, "");
 	} else {
 		duk_push_string(cx, rs[0].at("kv_value").c_str());
 	}
-	return 1;
+	co_return 1;
 }
 
-static duk_ret_t js_delete_ach_key(duk_context *cx) {
+static dpp::task<duk_ret_t> js_delete_ach_key(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 1) {
 		bot->log(dpp::ll_warning, "JS delete_ach_key: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	const char* key = duk_get_string(cx, 0);
+	if (!key) {
+		co_return 0;
+	}
 	paragraph& p = duk_get_udata(cx);
-	db::query("DELETE FROM achievements_kv WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
-	return 0;
+	co_await db::co_query("DELETE FROM achievements_kv WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
+	co_return 0;
 }
 
 
-static duk_ret_t js_set_ach_key(duk_context *cx) {
+static dpp::task<duk_ret_t> js_set_ach_key(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 2) {
 		bot->log(dpp::ll_warning, "JS set_ach_key: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	if (!duk_is_string(cx, 0)) {
 		bot->log(dpp::ll_warning, "JS set_ach_key: parameter 1 is not a string");
-		return 0;
+		co_return 0;
 	}
 	std::string v;
 	if (duk_is_string(cx, -1)) {
@@ -1140,73 +1353,96 @@ static duk_ret_t js_set_ach_key(duk_context *cx) {
 		v = fmt::format("{0:f}", value);
 	}
 	const char* key = duk_get_string(cx, 0);
+	if (!key) {
+		co_return 0;
+	}
 	paragraph& p = duk_get_udata(cx);
-	db::query("INSERT INTO achievements_kv (user_id, kv_key, kv_value) VALUES(?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", { p.cur_player->event.command.usr.id, key, v, v });
-	return 0;
+	co_await db::co_query("INSERT INTO achievements_kv (user_id, kv_key, kv_value) VALUES(?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", { p.cur_player->event.command.usr.id, key, v, v });
+	co_return 0;
 }
 
-static duk_ret_t js_has_ach(duk_context *cx) {
+static dpp::task<duk_ret_t> js_has_ach(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 1) {
 		bot->log(dpp::ll_warning, "JS has_ach: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	const char* slug = duk_get_string(cx, 0);
+	if (!slug) {
+		co_return 0;
+	}
 	paragraph& p = duk_get_udata(cx);
-	auto rs = db::query("SELECT achievements.id FROM achievements JOIN achievements_unlocked ON achievements.id = achievements_unlocked.achievement_id AND user_id = ? WHERE slug = ?", { p.cur_player->event.command.usr.id, slug });
+	auto rs = co_await db::co_query("SELECT achievements.id FROM achievements JOIN achievements_unlocked ON achievements.id = achievements_unlocked.achievement_id AND user_id = ? WHERE slug = ?", { p.cur_player->event.command.usr.id, slug });
 	duk_push_boolean(cx, !rs.empty());
-	return 1;
+	co_return 1;
 }
 
-static duk_ret_t js_unlock_ach(duk_context *cx) {
+static dpp::task<duk_ret_t> js_unlock_ach(duk_context *cx) {
 	int argc = duk_get_top(cx);
 	if (argc != 1) {
 		bot->log(dpp::ll_warning, "JS unlock_ach: incorrect number of parameters: " +std::to_string(argc));
-		return 0;
+		co_return 0;
 	}
 	const char* slug = duk_get_string(cx, 0);
-	paragraph& p = duk_get_udata(cx);
-	auto achievement = db::query("SELECT achievements.* FROM achievements WHERE slug = ?", { slug });
-	if (!achievement.empty()) {
-		db::query("INSERT INTO achievements_unlocked (user_id, achievement_id, announced, created_at) VALUES(?, ?, 0, UNIX_TIMESTAMP())", {p.cur_player->event.command.usr.id, achievement[0].at("id")});
+	if (!slug) {
+		co_return 0;
 	}
-	return 0;
+	paragraph& p = duk_get_udata(cx);
+	auto achievement = co_await db::co_query("SELECT achievements.* FROM achievements WHERE slug = ?", { slug });
+	if (!achievement.empty()) {
+		co_await db::co_query("INSERT INTO achievements_unlocked (user_id, achievement_id, announced, created_at) VALUES(?, ?, 0, UNIX_TIMESTAMP())", {p.cur_player->event.command.usr.id, achievement[0].at("id")});
+	}
+	co_return 0;
 }
 
-void run(const std::string& script, paragraph& p, player& current_player, const var_list &vars, const js_callback& callback) {
-	pool->enqueue([script, vp = p, v_player = current_player, vars, callback]() {
-		/**
-		 * Ownership safety: Take a copy of the player and paragraph
-		 */
-		player current_player = v_player;
-		paragraph p = vp;
-		js::run(script, p, current_player, vars);
-		if (callback) {
-			callback(script_result{ .current_player = current_player, .p = p });
-		}
-	});
+/* The native stack is unwound between each Duktape resume and C++ await. */
+static void define_yield(duk_context* ctx, const std::string& name, const std::string& args) {
+	duk_push_string(ctx, name.c_str());
+	std::string source = "(function(y){return function(" + args + "){return y([\"" + name + "\", Array.prototype.slice.call(arguments)]);};})(Duktape.Thread.yield)";
+	duk_eval_string(ctx, source.c_str());
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE);
 }
 
-dpp::async<script_result> co_run(const std::string& script, paragraph& p, player& current_player, const var_list& vars) {
-	return dpp::async<script_result>{ [script, vp = p, v_player = current_player, vars] <typename C> (C &&cc) {
-		player current_player = v_player;
-		paragraph p = vp;
-		return js::run(script, p, current_player, vars, std::forward<C>(cc));
-	}};
-}
+static const std::map<std::string, yield_handler> yield_handlers = {
+	{"tag", js_tag},
+	{"get_key", js_get_key},
+	{"delete_key", js_delete_key},
+	{"set_key", js_set_key},
+	{"add_experience", js_add_experience},
+	{"get_ach_key", js_get_ach_key},
+	{"delete_ach_key", js_delete_ach_key},
+	{"set_ach_key", js_set_ach_key},
+	{"has_ach", js_has_ach},
+	{"unlock_ach", js_unlock_ach}
+};
 
-bool run(const std::string& script, paragraph& p, player& current_player, const var_list& vars) {
-	duk_int_t ret;
-
-	duk_context* ctx = duk_create_heap(nullptr, nullptr, nullptr, (void*)&p, sandbox_fatal);
+dpp::task<script_result> co_run(std::string script, paragraph& original, player& current_player, var_list vars) {
+	paragraph p = original;
+	player working = current_player;
+	std::stringstream discard;
+	p.cur_player = &working;
+	if (!p.output) {
+		p.output = &discard;
+	}
+	sandbox_context sandbox{p};
+	std::unique_ptr<duk_context, decltype(&duk_destroy_heap)> heap(duk_create_heap(sandbox_alloc, sandbox_realloc, sandbox_free, &sandbox, sandbox_fatal), duk_destroy_heap);
+	duk_context* ctx = heap.get();
+	if (!ctx) {
+		throw std::runtime_error("Unable to allocate JavaScript heap");
+	}
+	auto finish = [&](bool success) {
+		p.cur_player = &current_player;
+		p.output = original.output;
+		return script_result{.success = success, .current_player = std::move(working), .p = std::move(p)};
+	};
 
 	duk_push_global_object(ctx);
 	define_string(ctx, "BOT_ID", bot->me.id.str());
 	define_number(ctx, "PARAGRAPH_ID", p.id);
 	define_func(ctx, "print", js_print, DUK_VARARGS);
 	define_func(ctx, "log", js_log, DUK_VARARGS);
-	define_func(ctx, "tag", js_tag, DUK_VARARGS);
-	define_func(ctx, "exit", js_exit, 1);
+	define_yield(ctx, "tag", "");
+	define_yield(ctx, "exit", "a");
 	define_func(ctx, "get_name", js_get_name, 0);
 	define_func(ctx, "get_race", js_get_race, 0);
 	define_func(ctx, "get_profession", js_get_profession, 0);
@@ -1267,18 +1503,18 @@ bool run(const std::string& script, paragraph& p, player& current_player, const 
 	define_func(ctx, "add_silver", js_add_silver, 1);
 	define_func(ctx, "add_gold", js_add_gold, 1);
 	define_func(ctx, "add_rations", js_add_rations, 1);
-	define_func(ctx, "add_experience", js_add_experience, 1);
+	define_yield(ctx, "add_experience", "a");
 	define_func(ctx, "add_notoriety", js_add_notoriety, 1);
 	define_func(ctx, "add_mana", js_add_mana, 1);
-	define_func(ctx, "set_key", js_set_key, 2);
-	define_func(ctx, "get_key", js_get_key, 1);
-	define_func(ctx, "delete_key", js_delete_key, 1);
+	define_yield(ctx, "set_key", "a,b");
+	define_yield(ctx, "get_key", "a");
+	define_yield(ctx, "delete_key", "a");
 	define_func(ctx, "toast", js_toast, 2);
-	define_func(ctx, "set_ach_key", js_set_ach_key, 2);
-	define_func(ctx, "get_ach_key", js_get_ach_key, 1);
-	define_func(ctx, "delete_ach_key", js_delete_ach_key, 1);
-	define_func(ctx, "has_ach", js_has_ach, 1);
-	define_func(ctx, "unlock_ach", js_unlock_ach, 1);
+	define_yield(ctx, "set_ach_key", "a,b");
+	define_yield(ctx, "get_ach_key", "a");
+	define_yield(ctx, "delete_ach_key", "a");
+	define_yield(ctx, "has_ach", "a");
+	define_yield(ctx, "unlock_ach", "a");
 
 	duk_pop(ctx);
 
@@ -1289,46 +1525,85 @@ bool run(const std::string& script, paragraph& p, player& current_player, const 
 	}
 	source += ";" + script;
 
-	std::string lasterror;
+	/* Compile as global code, as before, rather than wrapping the script source
+	 * in a function (which would change its variable scoping). */
 	if (duk_pcompile_string_filename(ctx, 0, source.c_str()) != 0) {
-		lasterror = duk_safe_to_string(ctx, -1);
-		bot->log(dpp::ll_error, "JS error in script tag on paragraph " + std::to_string(p.id) + ": " + lasterror);
-		duk_destroy_heap(ctx);
-		return false;
-	} else if (!duk_is_function(ctx, -1)) {
-		bot->log(dpp::ll_error, "JS error in script tag on paragraph " + std::to_string(p.id) + ": Top of stack is not a function");
-		duk_destroy_heap(ctx);
-		return false;
+		bot->log(dpp::ll_error, "JS compile error on paragraph " + std::to_string(p.id) + ": " + duk_safe_to_string(ctx, -1));
+		co_return finish(false);
 	}
-
-	ret = DUK_EXEC_SUCCESS;
-	bool exited = false;
-	try {
-		ret = duk_pcall(ctx, 0);
+	duk_eval_string(ctx, "(function(f){var t=new Duktape.Thread(function(){f();return null;});var resume=Duktape.Thread.resume;return function(v){return resume(t,v);};})");
+	duk_swap_top(ctx, -2);
+	if (duk_pcall(ctx, 1) != DUK_EXEC_SUCCESS) {
+		bot->log(dpp::ll_error, duk_safe_to_string(ctx, -1));
+		co_return finish(false);
 	}
-	catch (const exit_exception&) {
-		/* Graceful exit from javascript via an exception for the exit() function */
-		ret = DUK_EXEC_SUCCESS;
-		exited = true;
-	}
-
-	if (ret != DUK_EXEC_SUCCESS) {
-		if (duk_is_error(ctx, -1)) {
-			duk_get_prop_string(ctx, -1, "stack");
-			lasterror = duk_safe_to_string(ctx, -1);
-			duk_pop(ctx);
-		} else {
-			lasterror = duk_safe_to_string(ctx, -1);
+	/* Root the resume closure in the heap stash, leaving the value stack free
+	 * for the existing native binding argument/return convention. */
+	duk_push_heap_stash(ctx);
+	duk_dup(ctx, -2);
+	duk_put_prop_string(ctx, -2, "ssod_resume");
+	duk_set_top(ctx, 0);
+	duk_push_undefined(ctx);
+	while (true) {
+		duk_push_heap_stash(ctx);
+		duk_get_prop_string(ctx, -1, "ssod_resume");
+		duk_remove(ctx, -2);
+		duk_swap_top(ctx, -2);
+		sandbox.start();
+		const auto status = duk_pcall(ctx, 1);
+		sandbox.stop();
+		if (sandbox.expired() || sandbox.memory_exceeded) {
+			bot->log(dpp::ll_error, "JS sandbox limit on paragraph " + std::to_string(p.id) + (sandbox.timed_out ? ": execution timeout" : ": heap allocation limit"));
+			co_return finish(false);
 		}
-		bot->log(dpp::ll_error, "JS error in script tag on paragraph " + std::to_string(p.id) + ": " + lasterror);
-		duk_destroy_heap(ctx);
-		return false;
-	}
-	if (!exited) {
+		if (status != DUK_EXEC_SUCCESS) {
+			bot->log(dpp::ll_error, "JS error on paragraph " + std::to_string(p.id) + ": " + duk_safe_to_string(ctx, -1));
+			co_return finish(false);
+		}
+		if (duk_is_null(ctx, -1)) {
+			co_return finish(true);
+		}
+		if (!duk_is_array(ctx, -1)) {
+			co_return finish(false);
+		}
+		if (++sandbox.operations > sandbox.operation_limit) {
+			bot->log(dpp::ll_error, "JS asynchronous operation limit on paragraph " + std::to_string(p.id));
+			co_return finish(false);
+		}
+		duk_get_prop_index(ctx, 0, 0);
+		std::string op = duk_safe_to_string(ctx, -1);
 		duk_pop(ctx);
+		duk_get_prop_index(ctx, 0, 1);
+		if (!duk_is_array(ctx, -1)) {
+			co_return finish(false);
+		}
+		duk_uarridx_t count = duk_get_length(ctx, -1);
+		if (op != "tag") {
+			count = (op == "set_key" || op == "set_ach_key") ? 2 : 1;
+		}
+		for (duk_uarridx_t i = 0; i < count; ++i) {
+			duk_get_prop_index(ctx, 1, i);
+		}
+		duk_remove(ctx, 1);
+		duk_remove(ctx, 0);
+
+		if (op == "exit") {
+			co_return finish(true);
+		}
+		auto handler = yield_handlers.find(op);
+		if (handler == yield_handlers.end()) {
+			co_return finish(false);
+		}
+
+		duk_ret_t n = co_await handler->second(ctx);
+		if (n == 0) {
+			duk_set_top(ctx, 0);
+			duk_push_undefined(ctx);
+		} else {
+			duk_replace(ctx, 0);
+			duk_set_top(ctx, 1);
+		}
 	}
-	duk_destroy_heap(ctx);
-	return true;
 }
 
 void sandbox_fatal(void *udata, const char *msg) {

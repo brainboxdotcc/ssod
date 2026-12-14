@@ -994,15 +994,6 @@ dpp::task<void> player::add_experience(long modifier) {
 	}
 }
 
-void player::blocking_add_experience(long modifier) {
-	long old_value = get_level();
-	experience = std::max((long)0, experience + modifier);
-	long new_value = get_level();
-	if (new_value > old_value && new_value > 1) {
-		add_toast({ .message = tr("LEVELUP", event, new_value), .image = "level-up.png" });
-		blocking_achievement_check("LEVEL_UP", event, *this, {{"level", new_value}});
-	}
-}
 
 bool player::is_dead() const {
 	return (stamina <= 0);

@@ -311,7 +311,6 @@ struct player {
 	bool sneak_test(long monster_sneak) const;
 	void add_stamina(long modifier);
 	dpp::task<void> add_experience(long modifier);
-	void blocking_add_experience(long modifier);
 	bool is_dead() const;
 	bool time_up() const;
 	void add_skill(long modifier);

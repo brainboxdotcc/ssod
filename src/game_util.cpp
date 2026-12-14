@@ -163,7 +163,7 @@ dpp::task<void> trigger_effect(dpp::cluster& bot, const dpp::interaction_create_
 	p.cur_player = &player;
 	p.id = player.paragraph;
 	auto v = co_await js::co_run(eff_type[0].at("on_start"), p, player, {});
-	player = *v.p.cur_player;
+	player = std::move(v.current_player);
 	co_return;
 }
 
@@ -185,6 +185,7 @@ dpp::task<void> check_effects(dpp::cluster& bot) {
 				if (!row.at("on_end").empty()) {
 					auto v = co_await js::co_run(row.at("on_end"), p, player, {});
 					p = v.p;
+					player = std::move(v.current_player);
 					update_live_player(event, player);
 					player.save(event.command.usr.id);
 				}
@@ -193,7 +194,7 @@ dpp::task<void> check_effects(dpp::cluster& bot) {
 			} else if (row.at("current_state") == "withdrawl") {
 				if (!row.at("on_after").empty()) {
 					auto v = co_await js::co_run(row.at("on_after"), p, player, {});
-					player = *v.p.cur_player;
+					player = std::move(v.current_player);
 					update_live_player(event, player);
 					player.save(event.command.usr.id);
 				}

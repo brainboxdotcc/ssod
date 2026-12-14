@@ -30,20 +30,6 @@
 
 using namespace i18n;
 
-void blocking_achievement_check(const std::string& event_type, const dpp::interaction_create_t& event, player p, std::map<std::string, json> variables, const paragraph& para) {
-	/* Trigger all achievement events of this event type, but only if the player has not yet unlocked the achievement they are attached to */
-	auto achievements = db::query("SELECT * FROM achievements WHERE enabled = 1 AND event_type = ? AND check_event IS NOT NULL AND (SELECT COUNT(*) FROM achievements_unlocked WHERE user_id = ? AND achievement_id = achievements.id) = 0", {event_type, event.command.usr.id});
-	for (const auto& achievement : achievements) {
-		if (para.id == 0) {
-			paragraph blank;
-			blank.cur_player = &p;
-			js::run(achievement.at("check_event"), blank, p, variables);
-		} else {
-			js::run(achievement.at("check_event"), (paragraph &) para, p, variables);
-		}
-	}
-}
-
 dpp::task<void> achievement_check(const std::string& event_type, const dpp::interaction_create_t& event, player p, std::map<std::string, json> variables, const paragraph& para) {
 	/* Trigger all achievement events of this event type, but only if the player has not yet unlocked the achievement they are attached to */
 	auto achievements = co_await db::co_query("SELECT * FROM achievements WHERE enabled = 1 AND event_type = ? AND check_event IS NOT NULL AND (SELECT COUNT(*) FROM achievements_unlocked WHERE user_id = ? AND achievement_id = achievements.id) = 0", {event_type, event.command.usr.id});
@@ -59,12 +45,12 @@ dpp::task<void> achievement_check(const std::string& event_type, const dpp::inte
 	co_return;
 }
 
-void unlock_achievement(player& p, const db::row& achievement) {
+dpp::task<void> unlock_achievement(player& p, const db::row& achievement) {
 	std::string name{achievement.at("name")}, description{achievement.at("description")};
 	std::stringstream content;
 
 	if (p.event.command.locale.substr(0, 2) != "en") {
-		auto translations = db::query("SELECT * FROM translations WHERE row_id = ? AND language = ? AND table_col IN ('achievements/description', 'achievements/name') ORDER BY table_col", {achievement.at("id"), p.event.command.locale.substr(0, 2)});
+		auto translations = co_await db::co_query("SELECT * FROM translations WHERE row_id = ? AND language = ? AND table_col IN ('achievements/description', 'achievements/name') ORDER BY table_col", {achievement.at("id"), p.event.command.locale.substr(0, 2)});
 		if (translations.size() == 2) {
 			description = translations[0].at("translation");
 			name = translations[1].at("translation");
@@ -80,7 +66,7 @@ void unlock_achievement(player& p, const db::row& achievement) {
 	content << tr("PLUS_TEN_XP", p.event, xp_bonus);
 
 	p.add_toast(toast{ .message = "# " + tr("ACH_UNLOCK", p.event) + "\n\n" + content.str(), .image = "achievements/" + achievement.at("emoji") });
-	p.blocking_add_experience(xp_bonus);
+	co_await p.add_experience(xp_bonus);
 
 	const uint64_t steam_id = ssod::standalone::steam_id(p.event.command.usr.id);
 	if (steam_id && p.event.owner) {

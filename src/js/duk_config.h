@@ -2865,7 +2865,14 @@ typedef struct duk_hthread duk_context;
 /*
  *  Forced options
  */
-#undef DUK_USE_EXEC_TIMEOUT_CHECK
+#if defined(__cplusplus)
+extern "C" {
+#endif
+extern duk_bool_t check_exec_timeout(void *udata);
+#if defined(__cplusplus)
+}
+#endif
+#define DUK_USE_EXEC_TIMEOUT_CHECK check_exec_timeout
 #define DUK_USE_INTERRUPT_COUNTER
 
 

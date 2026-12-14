@@ -73,7 +73,7 @@ dpp::task<void> do_toasts(player &p, component_builder& cb) {
 		{ p.event.command.usr.id }
 	);
 	for (const auto& achievement : achievements) {
-		unlock_achievement(p, achievement);
+		co_await unlock_achievement(p, achievement);
 		co_await db::co_query("UPDATE achievements_unlocked SET announced = 1 WHERE user_id = ? AND achievement_id = ?", {p.event.command.usr.id, achievement.at("id")});
 	}
 	/* Display and clear toasts */
@@ -960,6 +960,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 			co_return;
 		}
 		std::stringstream ss;
+		bool hunt_exception = false;
 		try {
 			json hunt_data = json::parse(rs[0].at("hunting_json"));
 			double probability = 100.0 - (hunt_data["probability"].get<double>() * 100);
@@ -1065,10 +1066,13 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 			ss << "## " << tr("HUNT_ATTEMPT", event) << "\n\n" << "*" << tr("NOTHING_HUNT", event) << "*\n\n" << tr("FAILED_HUNT", event) << "\n";
 			p.add_toast(toast{.message = ss.str(), .image = "hunting.png"});
 			p.add_stamina(-1);
-			blocking_achievement_check("HUNT_FAILURE", event, p);
+			hunt_exception = true;
 			if (!rs[0].at("hunting_json").empty()) {
 				bot.log(dpp::ll_error, "Error in hunting, location " + std::to_string(p.paragraph) + ": " + std::string(e.what()));
 			}
+		}
+		if (hunt_exception) {
+			co_await achievement_check("HUNT_FAILURE", event, p);
 		}
 		claimed = true;
 	} else if (parts[0] == "book" && parts.size() >= 4 && !p.in_inventory && p.stamina > 0) {

@@ -162,6 +162,7 @@ dpp::task<void> paragraph::parse(player& current_player, dpp::snowflake user_id,
 			}
 		}
 		co_await finish(current_player, user_id, step_output);
+		output = nullptr;
 	}
 }
 

@@ -29,10 +29,14 @@
 
 /**
  * @brief This namespace contains functions which relate to the duktape javascript
- * interpreter. The duktape interpreter is wrapped with an asynchronous thread pool
- * which means you can co_await js::co_run and it will resume later when the script
- * has finished within the thread pool. The thread pool size can be set via js::init
- * and will default to the same size a there are logical cores.
+ * interpreter. The interpreter supports cooperative execution using Duktape
+ * threads, allowing scripts to suspend whilst awaiting asynchronous database
+ * and paragraph parser operations.
+ *
+ * Scripts execute within C++ coroutines without requiring a dedicated thread
+ * pool. Each execution has an independent interpreter heap and sandbox.
+ * Existing javascript scripts do not require modification to support
+ * asynchronous execution.
  */
 namespace js {
 
@@ -60,49 +64,27 @@ namespace js {
 	};
 
 	/**
-	 * @brief A javascript execution callback, for asynchronous execution of js scripts
+	 * @brief Initialise the duktape interpreter subsystem
+	 * @param bot dpp cluster instance
 	 */
-	using js_callback = std::function<void(script_result)>;
+	void init(dpp::cluster& bot);
 
 	/**
-	 * @brief Initialise duktape interpreter, and thread pool
-	 * @param _bot dpp cluster instance
-	 * @param thread_pool_size size of thread pool, defaults to same as number of cores
-	 */
-	void init(class dpp::cluster& _bot, size_t thread_pool_size = std::thread::hardware_concurrency());
-
-	/**
-	 * @brief Execute blocking js script
+	 * @brief Execute an asynchronous js script
+	 *
+	 * Script execution suspends when an asynchronous database or parser
+	 * operation is required, and resumes when the result is available.
+	 * Scripts which do not require asynchronous operations may complete
+	 * without suspending.
+	 *
+	 * Each execution operates on independent copies of the paragraph
+	 * and player, with the resulting state returned upon completion.
 	 *
 	 * @param script Script body
 	 * @param p current paragraph
 	 * @param current_player current player
 	 * @param vars variables to create in the instance
-	 * @return true on success
+	 * @return dpp::task to be co_awaited for script_result
 	 */
-	bool run(const std::string& script, paragraph& p, player& current_player, const var_list &vars);
-
-	/**
-	 * @brief Execute async js script with callback on completion, placing the execution into
-	 * the thread pool.
-	 *
-	 * @param script Script body
-	 * @param p current paragraph
-	 * @param current_player current player
-	 * @param vars variables to create in the instance
-	 * @param callback Callback on completion of js script
-	 */
-	void run(const std::string& script, paragraph& p, player& current_player, const var_list &vars, const js_callback& callback);
-
-	/**
-	 * @brief Execute async js script with callback on completion, placing the execution into
-	 * the thread pool. As this returns dpp::task<> it may be co_awaited for a script_result.
-	 *
-	 * @param script Script body
-	 * @param p current paragraph
-	 * @param current_player current player
-	 * @param vars variables to create in the instance
-	 * @return dpp::async to be co_awaited for script completion. co_await for script_result.
-	 */
-	dpp::async<script_result> co_run(const std::string& script, paragraph& p, player& current_player, const var_list& vars);
+	dpp::task<script_result> co_run(std::string script, paragraph& p, player& current_player, var_list vars);
 }

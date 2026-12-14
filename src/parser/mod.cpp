@@ -26,7 +26,7 @@ using namespace i18n;
 struct modifier_t {
 	std::string name;
 	long* score{nullptr};
-	long max{9223372036854775807};
+	long max{LONG_MAX};
 };
 
 struct mod_tag : public tag {
@@ -48,19 +48,19 @@ struct mod_tag : public tag {
 			{"skl", {tr("SKILL", current_player.event), &current_player.skill, current_player.max_skill()}},
 			{"luck", {tr("LUCK", current_player.event), &current_player.luck, current_player.max_luck()}},
 			{"lck", {tr("LUCK", current_player.event), &current_player.luck, current_player.max_luck()}},
-			{"exp", {"XP", &current_player.experience, 9223372036854775807}},
-			{"arm", {tr("ARMOUR", current_player.event), &current_player.armour.rating, 9223372036854775807}},
-			{"wpn", {tr("WEAPON", current_player.event), &current_player.weapon.rating, 9223372036854775807}},
+			{"exp", {"XP", &current_player.experience, LONG_MAX}},
+			{"arm", {tr("ARMOUR", current_player.event), &current_player.armour.rating, LONG_MAX}},
+			{"wpn", {tr("WEAPON", current_player.event), &current_player.weapon.rating, LONG_MAX}},
 			{"spd", {tr("SPEED", current_player.event), &current_player.speed, current_player.max_speed()}},
 			{"mana", {tr("MANA", current_player.event), &current_player.mana, current_player.max_mana()}},
 			{"rations", {tr("RATIONS", current_player.event), &current_player.rations, current_player.max_rations()}},
-			{"notoriety", {tr("NOTORIETY", current_player.event), &current_player.notoriety, 9223372036854775807}},
+			{"notoriety", {tr("NOTORIETY", current_player.event), &current_player.notoriety, LONG_MAX}},
 			{"gold", {tr("GOLD", current_player.event), &current_player.gold, current_player.max_gold()}},
 			{"silver", {tr("SILVER", current_player.event), &current_player.silver, current_player.max_silver()}},
 		};
 
 		for (uint8_t reg_no = 0; reg_no < 32; ++reg_no) {
-			modifier_list.emplace("reg" + std::to_string(reg_no), modifier_t{"REGISTER", &current_player.regs[reg_no], 9223372036854775807});
+			modifier_list.emplace("reg" + std::to_string(reg_no), modifier_t{"REGISTER", &current_player.regs[reg_no], LONG_MAX});
 		}
 
 		paragraph_content >> mod;
