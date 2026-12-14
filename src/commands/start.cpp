@@ -57,11 +57,11 @@ dpp::slashcommand start_command::register_command(dpp::cluster& bot)
 		} else if (custom_id == "player_herb_spell_selection" && p_old.state == state_roll_stats) {
 			event.reply();
 			p_old.state = state_pick_magic;
-			p_old.stamina += bonuses_numeric(1, p_old.race, p_old.profession);
-			p_old.skill += bonuses_numeric(2, p_old.race, p_old.profession);
-			p_old.luck += bonuses_numeric(3, p_old.race, p_old.profession);
-			p_old.sneak += bonuses_numeric(4, p_old.race, p_old.profession);
-			p_old.speed += bonuses_numeric(5, p_old.race, p_old.profession);
+			p_old.stamina += bonuses_numeric(bonus_stamina, p_old.race, p_old.profession);
+			p_old.skill += bonuses_numeric(bonus_skill, p_old.race, p_old.profession);
+			p_old.luck += bonuses_numeric(bonus_luck, p_old.race, p_old.profession);
+			p_old.sneak += bonuses_numeric(bonus_sneak, p_old.race, p_old.profession);
+			p_old.speed += bonuses_numeric(bonus_speed, p_old.race, p_old.profession);
 			update_registering_player(event, p_old);
 			p_old.event.edit_original_response(co_await p_old.get_magic_selection_message(bot, event));
 		} else if (custom_id == "player_name" && p_old.state == state_pick_magic) {

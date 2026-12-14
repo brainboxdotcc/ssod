@@ -279,7 +279,7 @@ class if_expression_parser {
 				  (val == "woodsman" && current_player.profession == prof_woodsman);
 		}
 		if (name == "mounted") {
-			co_return current_player.has_flag("horse");
+			co_return co_await current_player.has_flag("horse");
 		}
 		if ((name == "flag" || name == "!flag") && !args.empty()) {
 			std::string flagname = args[0];

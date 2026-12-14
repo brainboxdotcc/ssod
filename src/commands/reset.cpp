@@ -28,7 +28,7 @@ using namespace i18n;
 
 dpp::slashcommand reset_command::register_command(dpp::cluster& bot)
 {
-	bot.on_button_click([&bot](const dpp::button_click_t& event) -> dpp::task<void> {
+	bot.on_button_click([](const dpp::button_click_t& event) -> dpp::task<void> {
 		if (!(co_await player_is_live(event))) {
 			co_return;
 		}

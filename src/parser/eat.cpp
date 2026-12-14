@@ -26,7 +26,7 @@ struct eat_tag : public tag {
 	static constexpr std::string_view tags[]{"<eat>"};
 	static dpp::task<void> route(paragraph& p, std::string& p_text, std::stringstream& paragraph_content, std::stringstream& output, player& current_player) {
 		if (!p.didntmove) {
-			current_player.eat_ration();
+			co_await current_player.eat_ration();
 			p.safe = false;
 			co_await achievement_check("FORCED_EAT", current_player.event, current_player);
 		}

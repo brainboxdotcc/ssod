@@ -28,7 +28,8 @@
 using namespace i18n;
 
 dpp::task<bool> npc_chat(const dpp::interaction_create_t& event, player& p, const std::string& message, dpp::cluster& bot) {
-	auto npcs = co_await db::co_query("SELECT * FROM vendor_ai_lore WHERE location_id = ?", {p.paragraph});
+	db::paramlist params{p.paragraph};
+	auto npcs = co_await db::co_query("SELECT * FROM vendor_ai_lore WHERE location_id = ?", params);
 	if (npcs.empty()) {
 		co_return false;
 	}
@@ -45,10 +46,10 @@ dpp::task<bool> npc_chat(const dpp::interaction_create_t& event, player& p, cons
 		auto flags = dpp::utility::tokenize(npc_flags, ",");
 		bool skip = false;
 		for (const auto& flag : flags) {
-			if (flag.substr(0, 1) == "!" && p.has_flag(flag.substr(1, flag.length() - 1))) {
+			if (flag.substr(0, 1) == "!" && co_await p.has_flag(flag.substr(1, flag.length() - 1))) {
 				skip = true;
 			}
-			if (flag.substr(0, 1) != "!" && !p.has_flag(flag)) {
+			if (flag.substr(0, 1) != "!" && !(co_await p.has_flag(flag))) {
 				skip = true;
 			}
 		}

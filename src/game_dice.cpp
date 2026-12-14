@@ -21,6 +21,7 @@
 #include <random>
 #include <array>
 #include <algorithm>
+#include <functional>
 
 /* Seed sequence mersainne twister seeding */
 std::array<int, 624> seed_data;

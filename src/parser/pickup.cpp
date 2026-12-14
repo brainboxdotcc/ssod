@@ -28,15 +28,15 @@ struct pickup_tag : public tag {
 		std::string item_name, item_flags, flags;
 
 		paragraph_content >> p_text;
-		size_t max = current_player.max_inventory_slots();
+		size_t max = co_await current_player.max_inventory_slots();
 
 		/* Pickup locations are not repeatable */
 		p.safe = false;
 
 		if (dpp::lowercase(p_text) == "scroll>") {
-			if (!current_player.has_flag("SCROLL", p.id)) {
+			if (!co_await current_player.has_flag("SCROLL", p.id)) {
 				current_player.scrolls++;
-				current_player.add_flag("SCROLL", p.id);
+				co_await current_player.add_flag("SCROLL", p.id);
 				co_await achievement_check("COLLECT", current_player.event, current_player, {{"name", "scroll"}});
 				co_await achievement_check("SCROLL", current_player.event, current_player, {{"scrolls", current_player.scrolls}});
 			}
@@ -47,10 +47,10 @@ struct pickup_tag : public tag {
 		if (dpp::lowercase(p_text) == "gold") {
 			paragraph_content >> p_text;
 			p_text = remove_last_char(p_text);
-			if (current_player.has_flag(p_text, p.id)) {
+			if (co_await current_player.has_flag(p_text, p.id)) {
 				co_return;
 			}
-			current_player.add_flag(p_text, p.id);
+			co_await current_player.add_flag(p_text, p.id);
 			current_player.add_gold(atoi(p_text.c_str()));
 			current_player.inv_change = true;
 			co_await achievement_check("COLLECT", current_player.event, current_player, {{"name", "gold"}, {"amount", atoi(p_text.c_str())}});
@@ -60,10 +60,10 @@ struct pickup_tag : public tag {
 		if (dpp::lowercase(p_text) == "silver") {
 			paragraph_content >> p_text;
 			p_text = remove_last_char(p_text);
-			if (current_player.has_flag(p_text, p.id)) {
+			if (co_await current_player.has_flag(p_text, p.id)) {
 				co_return;
 			}
-			current_player.add_flag(p_text, p.id);
+			co_await current_player.add_flag(p_text, p.id);
 			current_player.add_silver(atoi(p_text.c_str()));
 			current_player.inv_change = true;
 			co_await achievement_check("COLLECT", current_player.event, current_player, {{"name", "silver"}, {"amount", atoi(p_text.c_str())}});
@@ -90,7 +90,7 @@ struct pickup_tag : public tag {
 			flags += item_flags[i];
 		}
 
-		if (current_player.has_flag(item_name, p.id)) {
+		if (co_await current_player.has_flag(item_name, p.id)) {
 			// crafty player trying to get the same item twice! Not good if it's unique!
 			co_return;
 		}
@@ -98,7 +98,7 @@ struct pickup_tag : public tag {
 			// Inventory full
 			co_return;
 		}
-		current_player.add_flag(item_name, p.id);
+		co_await current_player.add_flag(item_name, p.id);
 
 		co_await achievement_check("COLLECT", current_player.event, current_player, {{"name", item_name}, {"flags", flags}});
 

@@ -301,11 +301,11 @@ dpp::task<dpp::message> player::get_registration_message(dpp::cluster& cluster, 
 		})
 		.set_colour(EMBED_COLOUR)
 		.set_description(tr("WELCOME_MSG", event))
-		.add_field(tr("STAMINA", event), std::to_string(stamina) + bonuses(1, race, profession), true)
-		.add_field(tr("SKILL", event), std::to_string(skill) + bonuses(2, race, profession), true)
-		.add_field(tr("LUCK", event), std::to_string(luck) + bonuses(3, race, profession), true)
-		.add_field(tr("SNEAK", event), std::to_string(sneak) + bonuses(4, race, profession), true)
-		.add_field(tr("SPEED", event), std::to_string(speed) + bonuses(5, race, profession), true)
+		.add_field(tr("STAMINA", event), std::to_string(stamina) + bonuses(bonus_stamina, race, profession), true)
+		.add_field(tr("SKILL", event), std::to_string(skill) + bonuses(bonus_skill, race, profession), true)
+		.add_field(tr("LUCK", event), std::to_string(luck) + bonuses(bonus_luck, race, profession), true)
+		.add_field(tr("SNEAK", event), std::to_string(sneak) + bonuses(bonus_sneak, race, profession), true)
+		.add_field(tr("SPEED", event), std::to_string(speed) + bonuses(bonus_speed, race, profession), true)
 		.add_field(tr("GOLD", event), std::to_string(gold), true)
 		.add_field(tr("SILVER", event), std::to_string(silver), true)
 		.add_field(tr("RATIONS", event), std::to_string(rations), true)
@@ -591,21 +591,21 @@ std::vector<stacked_item> player::possessions_page(size_t page_number) {
 	return nv;
 }
 
-size_t player::max_inventory_slots() {
+dpp::task<size_t> player::max_inventory_slots() {
 	int pages_max = 2;
-	if (has_flag("horse")) {
+	if (co_await has_flag("horse")) {
 		pages_max++;
 	}
-	if (has_flag("pack")) {
+	if (co_await has_flag("pack")) {
 		pages_max++;
 	}
-	if (has_flag("saddlebags")) {
+	if (co_await has_flag("saddlebags")) {
 		pages_max++;
 	}
-	if (has_flag("steamcopter")) {
+	if (co_await has_flag("steamcopter")) {
 		pages_max += 3;
 	}
-	return pages_max * 25;
+	co_return pages_max * 25;
 }
 
 void player::set_starting_equipment() {
@@ -767,7 +767,7 @@ player::player(dpp::snowflake user_id, bool get_backup) : player() {
 	}
 }
 
-long player::max_mana() {
+long player::max_mana() const {
 	if (profession == prof_wizard) {
 		return 10 + (get_level() * 6);
 	} else {
@@ -775,18 +775,18 @@ long player::max_mana() {
 	}
 }
 
-long player::max_rations() {
+long player::max_rations() const {
 	return 16 + (get_level() * 4);
 }
 
-long player::max_crits() {
+long player::max_crits() const {
 	return floor(get_level() / 6) + 1 + (profession == prof_assassin ? 1 : 0);
 }
 
 void player::tick_mana() {
 	if (mana_tick < time(nullptr) - 60) {
 		// Wizards regain 2 mana per 1 min. other professions gain 1 mana point per min.
-		mana_tick = time(NULL);
+		mana_tick = time(nullptr);
 		mana += (profession == prof_wizard ? 2 : 1);
 	}
 	mana = std::min(max_mana(), mana);
@@ -799,7 +799,7 @@ void player::set_reg(uint8_t index, long value) {
 	regs[index] = value;
 }
 
-long player::get_reg(uint8_t index) {
+long player::get_reg(uint8_t index) const {
 	if (index > 31) {
 		return 0;
 	}
@@ -823,8 +823,7 @@ dpp::task<void> player::drop_everything() {
 	inv_change = true;
 }
 
-bool player::save(dpp::snowflake user_id, bool put_backup)
-{
+bool player::save(dpp::snowflake user_id, bool put_backup) {
 	if (user_id.empty()) {
 		return false;
 	}
@@ -898,23 +897,23 @@ void player::run_inventory_insert_query(std::string &query, const db::paramlist 
 	db::query(query, p);
 }
 
-void player::add_flag(const std::string flag, long p) {
-	std::string store_flag = flag + std::to_string(p);
-	db::query("INSERT INTO kv_store (user_id, kv_key, kv_value) VALUES(?,?,1) ON DUPLICATE KEY UPDATE kv_value = 1", {event.command.usr.id, store_flag});
+dpp::task<void> player::add_flag(const std::string flag, long p) {
+	db::paramlist params{event.command.usr.id, flag + std::to_string(p)};
+	co_await db::co_query("INSERT INTO kv_store (user_id, kv_key, kv_value) VALUES(?,?,1) ON DUPLICATE KEY UPDATE kv_value = 1", params);
 }
 
-bool player::has_flag(const std::string flag, long p) {
-	std::string store_flag = flag + std::to_string(p);
-	return !db::query("SELECT kv_value FROM kv_store WHERE user_id = ? AND kv_key = ?", {event.command.usr.id, store_flag}).empty();
+dpp::task<bool> player::has_flag(const std::string flag, long p) {
+	db::paramlist params{event.command.usr.id, flag + std::to_string(p)};
+	co_return !(co_await db::co_query("SELECT kv_value FROM kv_store WHERE user_id = ? AND kv_key = ?", params)).empty();
 }
 
-std::string player::get_flag(const std::string& flag) {
-	std::string store_flag = "gamestate_" + flag + "%";
-	auto q = db::query("SELECT kv_value FROM kv_store WHERE user_id = ? AND kv_key LIKE ?", {event.command.usr.id, store_flag});
+dpp::task<std::string> player::get_flag(const std::string& flag) {
+	db::paramlist params{event.command.usr.id, "gamestate_" + flag + "%"};
+	auto q = co_await db::co_query("SELECT kv_value FROM kv_store WHERE user_id = ? AND kv_key LIKE ?", params);
 	if (q.empty()) {
-		return "";
+		co_return "";
 	} else {
-		return q[0].at("kv_value");
+		co_return q[0].at("kv_value");
 	}
 }
 
@@ -945,30 +944,30 @@ void player::reset_to_spawn_point() {
 }
 
 bool player::convert_rations(const item& i) {
-	std::string name{dpp::lowercase(i.name)};
-	if (name.find("12 ration") != std::string::npos) {
+	std::string possession_name{dpp::lowercase(i.name)};
+	if (possession_name.find("12 ration") != std::string::npos) {
 		add_rations(12);
 		return true;
-	} else if (name.find("5 ration") != std::string::npos) {
+	} else if (possession_name.find("5 ration") != std::string::npos) {
 		add_rations(5);
 		return true;
-	} else if (name.find("4 ration") != std::string::npos) {
+	} else if (possession_name.find("4 ration") != std::string::npos) {
 		add_rations(4);
 		return true;
-	} else if (name.find("3 ration") != std::string::npos) {
+	} else if (possession_name.find("3 ration") != std::string::npos) {
 		add_rations(3);
 		return true;
-	} else if (name.find("2 ration") != std::string::npos) {
+	} else if (possession_name.find("2 ration") != std::string::npos) {
 		add_rations(2);
 		return true;
-	} else if (name.find("ration") != std::string::npos) {
+	} else if (possession_name.find("ration") != std::string::npos) {
 		add_rations(1);
 		return true;
 	}
 	return false;
 }
 
-bool player::sneak_test(long monster_sneak) {
+bool player::sneak_test(long monster_sneak) const {
 	return ((sneak + dice()) > (monster_sneak + dice()));
 }
 
@@ -981,7 +980,7 @@ void player::add_stamina(long modifier) {
 	stamina = std::min(stamina, max_stamina());
 }
 
-dpp::snowflake player::get_user() {
+dpp::snowflake player::get_user() const {
 	return event.command.usr.id;
 }
 
@@ -1005,11 +1004,11 @@ void player::blocking_add_experience(long modifier) {
 	}
 }
 
-bool player::is_dead() {
+bool player::is_dead() const {
 	return (stamina <= 0);
 }
 
-bool player::time_up() {
+bool player::time_up() const {
 	return (days <= 0);
 }
 
@@ -1025,19 +1024,19 @@ bool player::test_luck()
 	return result;
 }
 
-bool player::test_stamina() {
+bool player::test_stamina() const {
 	return(dice() + dice() <= stamina);
 }
 
-bool player::test_skill() {
+bool player::test_skill() const {
 	return(dice() + dice() <= skill);
 }
 
-bool player::test_speed() {
+bool player::test_speed() const {
 	return(dice() + dice() <= speed);
 }
 
-bool player::test_experience() {
+bool player::test_experience() const {
 	return(dice() + dice() * 4 <= experience);
 }
 
@@ -1072,21 +1071,22 @@ void player::add_silver(long modifier) {
 
 // Remove a ration point, or subtract 2 stamina if none left -
 // returns false if out of rations (so warnings can be displayed)
-bool player::eat_ration() {
+dpp::task<bool> player::eat_ration() {
 	if (rations > 0) {
 		--rations;
-		return true;
+		co_return true;
 	}
 
 	rations = 0;
 
 	/* No rations: eat the least valuable cooked food instead */
-	auto cooked_food = db::query(
+	db::paramlist p{event.command.usr.id};
+	auto cooked_food = co_await db::co_query(
 		"SELECT food.name FROM food "
 		"JOIN game_owned_items ON game_owned_items.item_desc = food.name "
 		"WHERE game_owned_items.user_id = ? "
 		"ORDER BY food.value ASC, food.id ASC LIMIT 1",
-		{event.command.usr.id}
+		p
 	);
 
 	if (!cooked_food.empty()) {
@@ -1095,7 +1095,7 @@ bool player::eat_ration() {
 
 		if (drop_possession(food_item)) {
 			add_toast({ .message = tr("ATE_COOKED_FOOD", event, food_item.name), .image = "food.png" });
-			return true;
+			co_return true;
 		}
 	}
 
@@ -1105,7 +1105,7 @@ bool player::eat_ration() {
 		add_toast({ .message = tr("HUNGER", event), .image = "food.png" });
 	}
 
-	return false;
+	co_return false;
 }
 
 void player::add_rations(long modifier) {
@@ -1128,12 +1128,12 @@ bool player::remove_day() {
 	return true;
 }
 
-long bonuses_numeric(int type, player_race R, player_profession P) {
+long bonuses_numeric(bonus_type_t type, player_race R, player_profession P) {
 	long mod_stm = 0, mod_skl = 0, mod_luk = 0, mod_snk = 0, mod_spd = 0, bonus = 0;
 	
 	switch (type)
 	{
-		case 1:
+		case bonus_stamina:
 			if (R==race_human)		mod_stm+=1;
 			if (R==race_elf)		mod_stm+=-1;
 			if (R==race_orc)   		mod_stm+=4;
@@ -1147,7 +1147,7 @@ long bonuses_numeric(int type, player_race R, player_profession P) {
 			if (P==prof_mercenary)		mod_stm+=2;
 			bonus = mod_stm;
 		break;
-		case 2:
+		case bonus_skill:
 			if (R==race_human)		mod_skl+=1;
 			if (R==race_elf)		mod_skl+=2;
 			if (R==race_orc)   		mod_skl+=-1;
@@ -1162,7 +1162,7 @@ long bonuses_numeric(int type, player_race R, player_profession P) {
 			if (P==prof_mercenary)		mod_skl+=1;
 			bonus = mod_skl;
 		break;
-		case 3:
+		case bonus_luck:
 			if (R==race_human)		mod_luk+=0;
 			if (R==race_elf)		mod_luk+=-2;
 			if (R==race_orc)   		mod_luk+=-1;
@@ -1175,7 +1175,7 @@ long bonuses_numeric(int type, player_race R, player_profession P) {
 			if (P==prof_woodsman)	mod_luk+=2;
 			bonus = mod_luk;
 		break;
-		case 4:
+		case bonus_sneak:
 			if (R==race_human)		mod_snk+=-1;
 			if (R==race_elf)		mod_snk+=0;
 			if (R==race_orc)   		mod_snk+=-1;
@@ -1189,7 +1189,7 @@ long bonuses_numeric(int type, player_race R, player_profession P) {
 			if (P==prof_assassin)		mod_snk+=1;
 			bonus = mod_snk;
 		break;
-		case 5:
+		case bonus_speed:
 			if (R==race_human)		mod_spd+=-1;
 			if (R==race_elf)		mod_spd+=1;
 			if (R==race_orc)   		mod_spd+=-1;
@@ -1208,7 +1208,7 @@ long bonuses_numeric(int type, player_race R, player_profession P) {
 
 }
 
-std::string bonuses(int type, player_race R, player_profession P) {
+std::string bonuses(bonus_type_t type, player_race R, player_profession P) {
 	long bonus = bonuses_numeric(type, R, P);
 	if (bonus > 0) {
 		return fmt::format(" (+{})", bonus);
@@ -1219,37 +1219,37 @@ std::string bonuses(int type, player_race R, player_profession P) {
 	}
 }
 
-long player::max_stamina() {
+long player::max_stamina() const {
 	long level = get_level();
-	return 20 + level + bonuses_numeric(1, race, profession);
+	return 20 + level + bonuses_numeric(bonus_stamina, race, profession);
 }
 
-long player::max_skill() {
+long player::max_skill() const {
 	long level = get_level();
-	return 18 + level + bonuses_numeric(2, race, profession);
+	return 18 + level + bonuses_numeric(bonus_skill, race, profession);
 }
 
-long player::max_luck() {
+long player::max_luck() const {
 	long level = get_level();
-	return 16 + level + bonuses_numeric(3, race, profession);
+	return 16 + level + bonuses_numeric(bonus_luck, race, profession);
 }
 
-long player::max_sneak() {
+long player::max_sneak() const {
 	long level = get_level();
-	return 15 + level + bonuses_numeric(4, race, profession);
+	return 15 + level + bonuses_numeric(bonus_sneak, race, profession);
 }
 
-long player::max_speed() {
+long player::max_speed() const {
 	long level = get_level();
-	return 20 + level + bonuses_numeric(5, race, profession);
+	return 20 + level + bonuses_numeric(bonus_speed, race, profession);
 }
 
-long player::max_gold() {
+long player::max_gold() const {
 	long level = get_level();
 	return 50 + (level * 10);
 }
 
-long player::max_silver() {
+long player::max_silver() const {
 	long level = get_level();
 	return 100 + (level * 10);
 }
@@ -1266,13 +1266,13 @@ std::vector<toast> player::get_toasts() {
 	return return_toast;
 }
 
-void player::set_flag(const std::string& flag, long p, const std::string &value) {
-	std::string store_flag = flag + std::to_string(p);
-	db::query("INSERT INTO kv_store (user_id, kv_key, kv_value) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", {
+dpp::task<void> player::set_flag(const std::string& flag, long p, const std::string &value) {
+	db::paramlist params{
 		event.command.usr.id,
-		store_flag,
+		flag + std::to_string(p),
 		value, value
-	});
+	};
+	co_await db::co_query("INSERT INTO kv_store (user_id, kv_key, kv_value) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", params);
 }
 
 std::optional<std::string> get_cached_player_name(dpp::snowflake user_id) {

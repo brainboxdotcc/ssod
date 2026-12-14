@@ -305,23 +305,23 @@ struct player {
 	player(bool reroll = false);
 	player(dpp::snowflake user_id, bool get_backup = false);
 	bool save(dpp::snowflake user_id, bool put_backup = false);
-	dpp::snowflake get_user();
+	dpp::snowflake get_user() const;
 	void strike();
 	void reset_to_spawn_point();
-	bool sneak_test(long monster_sneak);
+	bool sneak_test(long monster_sneak) const;
 	void add_stamina(long modifier);
 	dpp::task<void> add_experience(long modifier);
 	void blocking_add_experience(long modifier);
-	bool is_dead();
-	bool time_up();
+	bool is_dead() const;
+	bool time_up() const;
 	void add_skill(long modifier);
 	void set_starting_equipment();
 
 	bool test_luck();
-	bool test_stamina();
-	bool test_skill();
-	bool test_speed();
-	bool test_experience();
+	bool test_stamina() const;
+	bool test_skill() const;
+	bool test_speed() const;
+	bool test_experience() const;
 
 	void add_luck(long modifier);
 	void add_sneak(long modifier);
@@ -330,30 +330,30 @@ struct player {
 	void add_silver(long modifier);
 	void add_notoriety(long modifier);
 	void add_mana(long modifier);
-	bool eat_ration();
+	dpp::task<bool> eat_ration();
 	void add_rations(long modifier);
 	bool remove_day();
 
-	long max_stamina();
-	long max_skill();
-	long max_luck();
-	long max_sneak();
-	long max_speed();
-	long max_gold();
-	long max_silver();
-	long max_mana();
-	long max_rations();
-	long max_crits();
+	long max_stamina() const;
+	long max_skill() const;
+	long max_luck() const;
+	long max_sneak() const;
+	long max_speed() const;
+	long max_gold() const;
+	long max_silver() const;
+	long max_mana() const;
+	long max_rations() const;
+	long max_crits() const;
 
 	void tick_mana();
 
 	void add_toast(const toast& message);
 	std::vector<toast> get_toasts();
 
-	void add_flag(const std::string flag, long paragraph = -1);
-	bool has_flag(const std::string flag, long paragraph = -1);
-	std::string get_flag(const std::string& flag);
-	void set_flag(const std::string& flag, long paragraph = -1, const std::string& value = "1");
+	dpp::task<void> add_flag(const std::string flag, long paragraph = -1);
+	dpp::task<bool> has_flag(const std::string flag, long paragraph = -1);
+	dpp::task<std::string> get_flag(const std::string& flag);
+	dpp::task<void> set_flag(const std::string& flag, long paragraph = -1, const std::string& value = "1");
 
 	bool has_herb(std::string herb_name);
 	bool has_component_herb(const std::string& spell);
@@ -361,7 +361,7 @@ struct player {
 	bool has_possession(std::string name);
 	int count_item(const std::string& name);
 	std::vector<stacked_item> possessions_page(size_t page_number);
-	size_t max_inventory_slots();
+	dpp::task<size_t> max_inventory_slots();
 
 	bool drop_possession(const item& i);
 	void pickup_possession(item i);
@@ -387,7 +387,7 @@ struct player {
 
 	void set_reg(uint8_t index, long value);
 
-	long get_reg(uint8_t index);
+	long get_reg(uint8_t index) const;
 };
 
 using player_list = std::unordered_map<dpp::snowflake, player>;
@@ -405,7 +405,15 @@ dpp::task<void> cleanup_idle_live_players();
 void cleanup_idle_reg_players();
 void unload_live_player(uint64_t id);
 
-long bonuses_numeric(int type, player_race R, player_profession P);
-std::string bonuses(int type, player_race R, player_profession P);
+enum bonus_type_t {
+	bonus_stamina,
+	bonus_skill,
+	bonus_luck,
+	bonus_sneak,
+	bonus_speed,
+};
+
+long bonuses_numeric(bonus_type_t type, player_race R, player_profession P);
+std::string bonuses(bonus_type_t type, player_race R, player_profession P);
 
 std::optional<std::string> get_cached_player_name(dpp::snowflake user_id);

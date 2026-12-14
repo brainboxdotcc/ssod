@@ -26,7 +26,7 @@ struct time_tag : public tag {
 	static constexpr std::string_view tags[]{"<time>"};
 	static dpp::task<void> route(paragraph& p, std::string& p_text, std::stringstream& paragraph_content, std::stringstream& output, player& current_player) {
 		if (!p.didntmove) {
-			current_player.eat_ration();
+			co_await current_player.eat_ration();
 			co_await achievement_check("TIME", current_player.event, current_player);
 		}
 		co_return;

@@ -157,7 +157,7 @@ namespace quests {
 			int required = atol(goal.at("condition_value"));
 			bool optional = (goal.boolean("optional"));
 
-			if (!goal_met(p, value, required) && !optional) {
+			if (!(co_await goal_met(p, value, required)) && !optional) {
 				co_return false;
 			}
 		}
@@ -165,7 +165,7 @@ namespace quests {
 		co_return true;
 	}
 
-	bool goal_met(player& p, const std::string& val, long amount) {
+	dpp::task<bool> goal_met(player& p, const std::string& val, long amount) {
 
 		const std::map<std::string, long> scorename_map = {
 			{ "exp", p.experience },
@@ -188,26 +188,26 @@ namespace quests {
 
 		// Paragraph ID match
 		if (std::all_of(val.begin(), val.end(), ::isdigit)) {
-			return p.paragraph == atol(val);
+			co_return p.paragraph == atol(val);
 		}
 
 		// Match against stat names in the player if they have at least that amount
 		// (scrolls, gold, notoriety, exp, skl, day, level etc)
 		auto check_score = scorename_map.find(val);
 		if (check_score != scorename_map.end() && check_score->second >= amount) {
-			return true;
+			co_return true;
 		}
 		
 		// Flag match
-		if (p.has_flag(val)) {
-			return true;
+		if (co_await p.has_flag(val)) {
+			co_return true;
 		}
 		// Inventory item match
 		if (p.count_item(val) >= amount) {
-			return true;
+			co_return true;
 		}
 
-		return false;
+		co_return false;
 	}
 
 	dpp::task<void> continue_quest_log(const dpp::interaction_create_t& event, player &p) {

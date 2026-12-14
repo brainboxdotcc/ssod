@@ -245,7 +245,7 @@ dpp::task<void> end_abandoned_pvp() {
 	for (const auto& [id, pvp] : pvp_list_copy) {
 		if (now - pvp.last_updated > combat_timeout && pvp.my_turn && pvp.accepted) {
 			/* Five minutes without action, PvP is forfeit to the other player */
-			dpp::interaction_create_t event(event.owner, 0, "");
+			dpp::interaction_create_t event(&get_bot(), 0, "");
 			event.command.usr.id = id;
 			player p = get_live_player(event, false);
 			event.shard = p.event.shard;

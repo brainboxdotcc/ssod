@@ -32,7 +32,7 @@ void neutrino::contains_bad_word(const std::string& text, swear_filter_event_t c
 	}).dump();
 	//void* tx = sentry::get_user_transaction();
 	//void* span = sentry::http_span(tx, neutrino::endpoint.data(), "POST");
-	this->cluster->request(neutrino::endpoint.data(), dpp::m_post, [this, text, callback](const auto& rv) {
+	this->cluster->request(neutrino::endpoint.data(), dpp::m_post, [text, callback](const auto& rv) {
 			swear_filter_t sf;
 			nlohmann::json j;
 			sf.clean = true;

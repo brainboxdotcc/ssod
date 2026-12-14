@@ -24,13 +24,13 @@ struct pick_tag : public tag {
 	static constexpr std::string_view tags[]{"<pick"};
 	static dpp::task<void> route(paragraph& p, std::string& p_text, std::stringstream& paragraph_content, std::stringstream& output, player& current_player) {
 		// pick up free items (one-choice)
-		size_t max = current_player.max_inventory_slots();
+		size_t max = co_await current_player.max_inventory_slots();
 		auto attributes = parse_attributes(paragraph_content);
 
 		std::string ItemName = attributes["name"];
 		std::string ItemVal = attributes["value"].empty() ? "[none]" : attributes["value"];
 
-		if (!current_player.has_flag("PICKED", p.id)) {
+		if (!co_await current_player.has_flag("PICKED", p.id)) {
 			output << "\n **" << ItemName << "** ";
 			output << directions[++p.links] << "\n";
 			if (current_player.possessions.size() < max - 1) {

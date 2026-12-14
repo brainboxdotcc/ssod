@@ -671,7 +671,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 			bot.log(dpp::ll_warning, event.command.locale + " " + std::to_string(event.command.usr.id) + ": " + custom_id + " INVALID SHOP FROM " + std::to_string(p.paragraph));
 			co_return;
 		}
-		size_t max = p.max_inventory_slots();
+		size_t max = co_await p.max_inventory_slots();
 		if (
 			p.possessions.size() < max - 1 ||
 			(
@@ -723,32 +723,32 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 					}
 				} else {
 					if (dpp::lowercase(name) == "scroll") {
-						if (!p.has_flag("SCROLL", p.paragraph)) {
+						if (!(co_await p.has_flag("SCROLL", p.paragraph))) {
 							p.gold -= cost;
 							p.scrolls++;
 							co_await achievement_check("SCROLL", p.event, p, {{"scrolls", p.scrolls}});
-							p.add_flag("SCROLL", p.paragraph);
+							co_await p.add_flag("SCROLL", p.paragraph);
 						}
 					} else {
 						stacked_item i{ .name = name, .flags = flags, .qty = 1 };
 						if (!p.convert_rations(item{ .name = name, .flags = flags })) {
 							bool special{false};
 							if (dpp::lowercase(name) == "horse" || dpp::lowercase(name) == "pack pony" || dpp::lowercase(name) == "donkey" || dpp::lowercase(name) == "mule") {
-								if (!p.has_flag("horse")) {
+								if (!(co_await p.has_flag("horse"))) {
 									p.gold -= cost;
-									p.add_flag("horse");
+									co_await p.add_flag("horse");
 									special = true;
 								}
 							} else if (dpp::lowercase(name) == "backpack" || dpp::lowercase(name) == "pack") {
-								if (!p.has_flag("pack")) {
+								if (!(co_await p.has_flag("pack"))) {
 									p.gold -= cost;
-									p.add_flag("pack");
+									co_await p.add_flag("pack");
 									special = true;
 								}
 							} else if (dpp::lowercase(name) == "saddle bags") {
-								if (!p.has_flag("saddlebags")) {
+								if (!(co_await p.has_flag("saddlebags"))) {
 									p.gold -= cost;
-									p.add_flag("saddlebags");
+									co_await p.add_flag("saddlebags");
 									special = true;
 								}
 							}
@@ -847,9 +847,9 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 			co_return;
 		}
 		p.paragraph = atol(parts[1]);
-		size_t max = p.max_inventory_slots();
+		size_t max = co_await p.max_inventory_slots();
 		if (p.possessions.size() < max - 1 || parts[4] == "SPELL" || parts[4] == "HERB") {
-			if (!p.has_flag("PICKED", p.paragraph)) {
+			if (!(co_await p.has_flag("PICKED", p.paragraph))) {
 				if (parts[4] == "SPELL") {
 					if (!p.has_spell(parts[3])) {
 						p.spells.emplace_back(item{ .name = parts[3], .flags = parts[4]});
@@ -865,7 +865,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 					}
 				}
 				p.inv_change = true;
-				p.add_flag("PICKED", p.paragraph);
+				co_await p.add_flag("PICKED", p.paragraph);
 				co_await achievement_check("CHOOSE_ITEM", event, p, {{"name", parts[3]}, {"flags", parts[4]}});
 			}
 		}
@@ -952,7 +952,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 			bot.log(dpp::ll_warning, event.command.locale + " " + std::to_string(event.command.usr.id) + ": " + custom_id + " INVALID HUNT FROM " + std::to_string(p.paragraph) + " TO " + parts[1]);
 			co_return;
 		}
-		if (p.possessions.size() >= p.max_inventory_slots()) {
+		if (p.possessions.size() >= co_await p.max_inventory_slots()) {
 			co_return;
 		}
 		auto rs = co_await db::co_query("SELECT * FROM game_locations WHERE id = ?", {parts[1]});
@@ -1085,7 +1085,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 		auto book = rs[0];
 		std::string book_title = book.at("title");
 		std::string book_author = book.at("author");
-		size_t max = p.max_inventory_slots();
+		size_t max = co_await p.max_inventory_slots();
 		/* We can only pick up books we don't have in our inventory or in the bank, and only if our inventory is not full */
 		auto bank_check = co_await db::co_query("SELECT * FROM game_bank WHERE owner_id = ? AND item_desc = ? AND item_flags = ?", {event.command.usr.id, book_title, "B" + std::to_string(book_id)});
 		if (!bank_check.empty()) {
@@ -1114,7 +1114,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 				name = book[0].at("title");
 			}
 		}
-		size_t max = p.max_inventory_slots();
+		size_t max = co_await p.max_inventory_slots();
 		if (p.possessions.size() < max - 1) {
 			auto rs = co_await db::co_query(
 				"SELECT * FROM game_dropped_items WHERE location_id = ? AND item_desc = ? AND item_flags = ? LIMIT 1",
@@ -1614,7 +1614,6 @@ dpp::task<void> continue_game(const dpp::interaction_create_t& event, player p, 
 			.set_max_values(1)
 			.set_placeholder(tr("SELL_ITEM", event))
 			.set_id(security::encrypt("sell"));
-		size_t index2{0};
 		std::set<std::string> ds;
 		for (const auto& inv : p.possessions) {
 			sale_info s = co_await get_sale_info(inv.name);
@@ -1630,7 +1629,6 @@ dpp::task<void> continue_game(const dpp::interaction_create_t& event, player p, 
 							.set_emoji(e.name, e.id)
 					);
 					ds.insert(inv.name);
-					index2++;
 				}
 			}
 		}
@@ -1763,7 +1761,7 @@ dpp::task<void> continue_game(const dpp::interaction_create_t& event, player p, 
 			.set_label(tr("HUNT", event))
 			.set_style(dpp::cos_secondary)
 			.set_emoji("🦌")
-			.set_disabled(p.possessions.size() >= p.max_inventory_slots())
+			.set_disabled(p.possessions.size() >= co_await p.max_inventory_slots())
 		);
 
 		cb.add_component(dpp::component()

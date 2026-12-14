@@ -36,7 +36,7 @@ dpp::task<void> inventory(const dpp::interaction_create_t& event, player p) {
 	std::stringstream content;
 	bool equip_w{false}, equip_a{false};
 
-	size_t pages_max = ceil(p.max_inventory_slots() / 25);
+	size_t pages_max = ceil(co_await p.max_inventory_slots() / 25);
 	if (p.inventory_page > pages_max) {
 		p.inventory_page = 0;
 	}
@@ -57,18 +57,22 @@ dpp::task<void> inventory(const dpp::interaction_create_t& event, player p) {
 	}
 
 	content << "\n";
-	if (p.has_flag("pack") || p.has_flag("horse") || p.has_flag("steamcopter") || p.has_flag("saddlebags")) {
+	bool pack = co_await p.has_flag("pack");
+	bool horse = co_await p.has_flag("horse");
+	bool steamcopter = co_await p.has_flag("steamcopter");
+	bool saddlebags = co_await p.has_flag("saddlebags");
+	if (pack || horse || steamcopter || saddlebags) {
 		content << "\n__**" << tr("STORAGE", event) << "**__\n";
-		if (p.has_flag("pack")) {
+		if (pack) {
 			content << sprite::backpack.get_mention() << " " << tr("BACKPACK", event) << " (__+1__) ";
 		}
-		if (p.has_flag("horse")) {
+		if (horse) {
 			content << "🐴 " << tr("HORSE", event) << " (__+1__) ";
 		}
-		if (p.has_flag("saddlebags")) {
+		if (saddlebags) {
 			content << sprite::backpack.get_mention() << " " << tr("SADDLEBAGS", event) << " (__+1__) ";
 		}
-		if (p.has_flag("steamcopter")) {
+		if (steamcopter) {
 			content << "🚁 " << tr("STEAMCOPTER", event) << " (__+3__) ";
 		}
 		content << "\n";

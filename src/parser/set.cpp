@@ -38,11 +38,11 @@ struct set_tag : public tag {
 		}
 
 		std::string full_key = "gamestate_" + flag;
-		if (!current_player.has_flag(full_key) || args.size() > 1) {
-			current_player.set_flag(full_key, p.id, value);
+		if (!co_await current_player.has_flag(full_key) || args.size() > 1) {
+			co_await current_player.set_flag(full_key, p.id, value);
 
-			if (flag == "steam_copter" && !current_player.has_flag("steamcopter")) {
-				current_player.add_flag("steamcopter");
+			if (flag == "steam_copter" && !(co_await current_player.has_flag("steamcopter"))) {
+				co_await current_player.add_flag("steamcopter");
 			}
 
 			co_await achievement_check("STATE", current_player.event, current_player, {{"flag", flag }, {"value", value}});

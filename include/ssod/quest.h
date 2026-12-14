@@ -93,7 +93,7 @@ namespace quests {
 	 * @param amount The numeric threshold required (e.g., number of items, gold, scrolls).
 	 * @return True if the player meets the goal, false otherwise.
 	 */
-	bool goal_met(player& p, const std::string& val, long amount);
+	dpp::task<bool> goal_met(player& p, const std::string& val, long amount);
 
 	dpp::task<void> continue_quest_log(const dpp::interaction_create_t& event, player &p);
 

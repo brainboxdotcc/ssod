@@ -77,7 +77,7 @@ struct mod_tag : public tag {
 
 			auto m = modifier_list.find(lhs);
 			if (m != modifier_list.end()) {
-				std::string val = current_player.get_flag(flagname);
+				std::string val = co_await current_player.get_flag(flagname);
 				bool is_numeric = !val.empty() && std::all_of(val.begin(), val.end(), ::isdigit);
 
 				if (is_numeric) {
@@ -117,15 +117,15 @@ struct mod_tag : public tag {
 			}
 
 			if (!repeatable) {
-				if (!current_player.has_flag(flag, p.id)) {
-					current_player.add_flag(flag, p.id);
+				if (!co_await current_player.has_flag(flag, p.id)) {
+					co_await current_player.add_flag(flag, p.id);
 				} else {
 					output << " ***" << tr("MODNO", current_player.event, m->first) << "*** ";
 					co_return;
 				}
 			}
 			if (!silent) {
-				output << " ***" << tr(modifier < 1 ? "MODNEG" : "MODPLUS", current_player.event, abs(modifier), m->second.name) << "*** ";
+				output << " ***" << tr(modifier < 1 ? "MODNEG" : "MODPLUS", current_player.event, labs(modifier), m->second.name) << "*** ";
 			}
 			long old_value = current_player.get_level();
 			*(m->second.score) += modifier;
