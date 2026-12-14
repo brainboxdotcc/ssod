@@ -47,7 +47,6 @@ __NOTE__: It is __EXTREMELY IMPORTANT__ to create secure IV/key values for the e
 	"token": "token goes here", 
 	"log": "log path goes here",
 	"shards": 1,
-	"js_thread_pool_size": 32,
 	"database": {
 		"host": "localhost",
 		"username": "mysql username",
