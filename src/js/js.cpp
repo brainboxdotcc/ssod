@@ -31,6 +31,8 @@
 #include <cstddef>
 #include <cstdlib>
 #include <malloc.h>
+#include "jsfunctions.h"
+#include "jscollections.h"
 
 namespace js {
 
@@ -1435,6 +1437,9 @@ dpp::task<script_result> co_run(std::string script, paragraph& original, player&
 		p.output = original.output;
 		return script_result{.success = success, .current_player = std::move(working), .p = std::move(p)};
 	};
+
+	register_stdlib(ctx, js_log);
+	register_collections(ctx);
 
 	duk_push_global_object(ctx);
 	define_string(ctx, "BOT_ID", bot->me.id.str());
