@@ -54,7 +54,7 @@ namespace i18n {
 		 */
 		uint32_t append(std::string_view value) {
 			if (text.size() + sizeof(uint32_t) + value.size() > std::numeric_limits<uint32_t>::max()) {
-				throw std::length_error("Translation cache exceeds 4 GiB");
+				throw std::length_error("Translation cache exceeds 4GB");
 			}
 			uint32_t offset = static_cast<uint32_t>(text.size());
 			uint32_t length = static_cast<uint32_t>(value.size());
@@ -446,10 +446,18 @@ namespace i18n {
 			return {.name = i.name, .description = description};
 		}
 
-		if (auto result = try_translate_item_desc(i, language)) return *result;
-		if (auto result = try_translate_food(i, language)) return *result;
-		if (auto result = try_translate_ingredient(i, language, event)) return *result;
-		if (auto result = try_translate_book(i, language)) return *result;
+		if (auto result = try_translate_item_desc(i, language)) {
+			return *result;
+		}
+		if (auto result = try_translate_food(i, language)) {
+			return *result;
+		}
+		if (auto result = try_translate_ingredient(i, language, event)) {
+			return *result;
+		}
+		if (auto result = try_translate_book(i, language)) {
+			return *result;
+		}
 
 		return {.name = i.name, .description = description};
 	}
