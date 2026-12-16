@@ -31,6 +31,12 @@ namespace i18n {
 
 	void load_lang(dpp::cluster &bot);
 
+	/**
+	 * @brief Schedule an asynchronous checksum check and refresh changed translations if due.
+	 * @param bot Bot cluster used for logging
+	 */
+	void reload_translations(dpp::cluster& bot);
+
 	void check_lang_reload(dpp::cluster &bot);
 
 	std::optional<item_desc> try_translate_book(const item& i, const std::string& lang);

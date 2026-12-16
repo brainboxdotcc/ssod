@@ -83,6 +83,7 @@ int main(int argc, char const *argv[]) {
 	bot.on_ready(&listeners::on_ready);
 
 	db::init(bot);
+	i18n::reload_translations(bot);
 
 	ssod::standalone::init(bot, "0.0.0.0", 9090);
 

@@ -24,6 +24,7 @@
 #include <fmt/format.h>
 #include <unordered_map>
 #include <mutex>
+#include <memory>
 #include <chrono>
 #include <array>
 #include <atomic>
@@ -338,7 +339,11 @@ namespace db {
 						sql_query_queue.pop();
 					}
 					if (!qr.format.empty()) {
+						#pragma GCC diagnostic push
+						#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+						// ReSharper disable once CppDeprecatedEntity
 						auto results = query(qr.format, qr.parameters);
+						#pragma GCC diagnostic pop
 						if (qr.callback) {
 							try {
 								qr.callback(results);
@@ -461,6 +466,44 @@ namespace db {
 		++query_total;
 
 		double start = dpp::utility::time_f();
+
+		/* CHECKSUM TABLE returns its rows through the text protocol. */
+		if (format == "CHECKSUM TABLE translations, game_item_descs, food, ingredients, books") {
+			if (!parameters.empty()) {
+				rv.error = "CHECKSUM TABLE does not accept parameters";
+			} else if (mysql_real_query(&connection, format.c_str(), format.length())) {
+				rv.error = mysql_error(&connection);
+			} else {
+				std::unique_ptr<MYSQL_RES, decltype(&mysql_free_result)> results(mysql_store_result(&connection), mysql_free_result);
+				if (!results) {
+					rv.error = mysql_error(&connection);
+					if (rv.error.empty()) {
+						rv.error = "CHECKSUM TABLE returned no result set";
+					}
+				} else {
+					MYSQL_FIELD* fields = mysql_fetch_fields(results.get());
+					const unsigned int field_count = mysql_num_fields(results.get());
+					while (MYSQL_ROW values = mysql_fetch_row(results.get())) {
+						const unsigned long* lengths = mysql_fetch_lengths(results.get());
+						db::row thisrow;
+						for (unsigned int i = 0; i < field_count; ++i) {
+							thisrow.emplace(fields[i].name, values[i] ? std::string(values[i], lengths[i]) : "");
+						}
+						rv.emplace_back(thisrow);
+					}
+					if (mysql_errno(&connection)) {
+						rv.error = mysql_error(&connection);
+					}
+				}
+			}
+			if (!rv.error.empty()) {
+				log_error(format, rv.error);
+			}
+			if (dpp::utility::time_f() - start > 0.75) {
+				creator->log(dpp::ll_warning, "Query took > 0.75 seconds: " + format);
+			}
+			return rv;
+		}
 
 		/**
 		 * Check for a cached query in the query cache, if one is found, we can use it,

@@ -223,12 +223,15 @@ namespace db {
 	 * The queries are cached as prepared statements and therefore do not need quote symbols
 	 * to be placed around parameters in the query. These will be automatically added if required.
 	 * 
+	 * @deprecated Use db::co_query() or db::query_callback() instead
+	 *
 	 * For example:
 	 * 
 	 * ```cpp
 	 * 	db::query("UPDATE foo SET bar = ? WHERE id = ?", { "baz", 3 });
 	 * ```
 	 */
+	[[deprecated("Use db::co_query() or db::query_callback() instead")]]
 	resultset query(const std::string &format, const paramlist &parameters = {});
 
 #ifdef DPP_CORO
@@ -266,6 +269,8 @@ namespace db {
 	 *
 	 * @note If the query is already cached in memory, the cached resultset will be returned instead
 	 * of querying the database.
+	 *
+	 * @deprecated Use db::co_query() or db::query_callback() instead
 	 * 
 	 * The parameters given should be a vector of strings. You can instantiate this using "{}".
 	 * The queries are cached as prepared statements and therefore do not need quote symbols
@@ -277,6 +282,7 @@ namespace db {
 	 * 	db::query("UPDATE foo SET bar = ? WHERE id = ?", { "baz", 3 });
 	 * ```
 	 */
+	[[deprecated("Use db::co_query() or db::query_callback() instead")]]
 	resultset query(const std::string &format, const paramlist &parameters, double lifetime);
 
 	/**
