@@ -48,7 +48,7 @@ dpp::task<void> achievements_command::route(const dpp::slashcommand_t &event)
 	bool self{false};
 	if (param.index() == 0) {
 		if (co_await player_is_live(event)) {
-			p = get_live_player(event);
+			p = co_await get_live_player(event);
 			user = p.name;
 			self = true;
 		}

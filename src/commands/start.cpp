@@ -171,7 +171,7 @@ dpp::slashcommand start_command::register_command(dpp::cluster& bot)
 			p_old.state = state_play;
 			update_registering_player(event, p_old);
 			// Save to database and overwrite backup state
-			p_old.save(event.command.usr.id, true);
+			co_await p_old.save(event.command.usr.id, true);
 			p_old.event = event;
 			move_from_registering_to_live(event, p_old);
 			co_await db::co_query("DELETE FROM game_default_spells WHERE user_id = ?", {event.command.usr.id});
@@ -203,7 +203,7 @@ dpp::task<void> start_command::route(const dpp::slashcommand_t &event)
 	}
 
 	if (co_await player_is_live(event)) {
-		player p = get_live_player(event);
+		player p = co_await get_live_player(event);
 		p.event = event;
 		if (ssod::standalone::first_start(event.command.usr.id)) {
 			co_await send_chat(event.command.usr.id, p.paragraph, "", "join");

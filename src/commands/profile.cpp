@@ -43,7 +43,7 @@ dpp::task<void> profile_command::route(const dpp::slashcommand_t &event)
 	bool self{false};
 	if (param.index() == 0) {
 		if (co_await player_is_live(event)) {
-			p = get_live_player(event);
+			p = co_await get_live_player(event);
 			user = p.name;
 			self = true;
 		}
@@ -84,7 +84,7 @@ dpp::task<void> profile_command::route(const dpp::slashcommand_t &event)
 		content += "\n\n**" + tr("GUILD", event) + ":** " + dpp::utility::markdown_escape(g[0].at("name"));
 	}
 
-	player p2(rs[0].number("user_id"), false);
+	player p2 = co_await player::load(rs[0].number("user_id"), false);
 
 	std::string file = matrix_image((player_race)atoi(rs[0].at("race")), (player_profession)atoi(rs[0].at("profession")), rs[0].at("gender") == "male");
 

@@ -123,12 +123,12 @@ dpp::task<bool> player_is_live(const dpp::interaction_create_t& event) {
 	auto rs = co_await db::co_query("SELECT * FROM game_users WHERE user_id = ?", { event.command.usr.id });
 	if (!rs.empty()) {
 		/* Load the player into cache */
-		player p(event.command.usr.id);
+		player p = co_await player::load(event.command.usr.id);
 		p.event = event;
 		p.state = state_play;
 		{
 			std::lock_guard<std::mutex> l(live_list_lock);
-			live_players[event.command.usr.id] = p;
+			live_players.try_emplace(event.command.usr.id, p);
 		}
 		co_return true;
 	}
@@ -240,20 +240,22 @@ dpp::task<void> delete_live_player(const dpp::interaction_create_t& event) {
 	co_return;
 }
 
-player get_live_player(const dpp::interaction_create_t& event, bool update_event) {
-	std::lock_guard<std::mutex> l(live_list_lock);
-	auto f = live_players.find(event.command.usr.id);
-	if (f != live_players.end()) {
-		return f->second;
+dpp::task<player> get_live_player(const dpp::interaction_create_t& event, bool update_event) {
+	{
+		std::lock_guard<std::mutex> l(live_list_lock);
+		auto f = live_players.find(event.command.usr.id);
+		if (f != live_players.end()) {
+			co_return f->second;
+		}
 	}
 	/* Retrieve from database */
-	player p(event.command.usr.id);
+	player p = co_await player::load(event.command.usr.id);
 	if (update_event) {
 		p.event = event;
 	}
 	p.state = state_play;
-	live_players[event.command.usr.id] = p;
-	return p;
+	std::lock_guard<std::mutex> l(live_list_lock);
+	co_return live_players.try_emplace(event.command.usr.id, p).first->second;
 }
 
 player::~player() = default;
@@ -689,8 +691,17 @@ player::player(bool reroll) :
 	}
 }
 
-player::player(dpp::snowflake user_id, bool get_backup) : player() {
-	db::resultset a_row = db::query(fmt::format("SELECT * FROM {} WHERE user_id = ?", get_backup ? "game_default_users" : "game_users"), {user_id});
+dpp::task<player> player::load(dpp::snowflake user_id, bool get_backup) {
+	db::resultset a_row = co_await db::co_query(fmt::format("SELECT * FROM {} WHERE user_id = ?", get_backup ? "game_default_users" : "game_users"), {user_id});
+	auto res = co_await db::co_query("SELECT item_desc, item_flags, SUM(qty) AS qty FROM game_owned_items WHERE user_id = ? GROUP BY item_desc, item_flags", {user_id});
+	db::resultset rs;
+	if (get_backup) {
+		rs = co_await db::co_query("SELECT * FROM game_default_spells WHERE user_id = ?", {user_id});
+	}
+	co_return player(a_row, res, rs, get_backup);
+}
+
+player::player(const db::resultset& a_row, const db::resultset& res, const db::resultset& rs, bool get_backup) : player() {
 	if (a_row.size()) {
 		race = (player_race)atoi(a_row[0].at("race"));
 		profession = (player_profession)atoi(a_row[0].at("profession"));
@@ -734,7 +745,6 @@ player::player(dpp::snowflake user_id, bool get_backup) : player() {
 		}
 	}
 
-	auto res = db::query("SELECT item_desc, item_flags, SUM(qty) AS qty FROM game_owned_items WHERE user_id = ? GROUP BY item_desc, item_flags", {user_id});
 	for (const auto& item_row : res) {
 		const std::string& item_desc = item_row.at("item_desc");
 		const std::string& item_flags = item_row.at("item_flags");
@@ -755,7 +765,6 @@ player::player(dpp::snowflake user_id, bool get_backup) : player() {
 		possessions.emplace_back(stacked_item{ .name = "Skill Potion", .flags = "SK+4", .qty = 1 });
 		herbs.clear();
 		spells.clear();
-		auto rs = db::query("SELECT * FROM game_default_spells WHERE user_id = ?", {user_id});
 		for (const auto & row : rs) {
 			if (row.at("flags") == "HERB") {
 				herbs.emplace_back(item{ .name = row.at("name"), .flags = row.at("flags") });
@@ -823,17 +832,17 @@ dpp::task<void> player::drop_everything() {
 	inv_change = true;
 }
 
-bool player::save(dpp::snowflake user_id, bool put_backup) {
+dpp::task<bool> player::save(dpp::snowflake user_id, bool put_backup) {
 	if (user_id.empty()) {
-		return false;
+		co_return false;
 	}
 	tick_mana();
 
 	if (inv_change) {
-		db::query("DELETE FROM game_owned_items WHERE user_id = ?", {user_id});
-		insert_owned_list(user_id, possessions);
-		insert_owned_list(user_id, herbs);
-		insert_owned_list(user_id, spells);
+		co_await db::co_query("DELETE FROM game_owned_items WHERE user_id = ?", {user_id});
+		co_await insert_owned_list(user_id, possessions);
+		co_await insert_owned_list(user_id, herbs);
+		co_await insert_owned_list(user_id, spells);
 		inv_change = false;
 	}
 	last_use = time(nullptr);
@@ -845,7 +854,7 @@ bool player::save(dpp::snowflake user_id, bool put_backup) {
 		}
 	}
 
-	db::query(fmt::format("INSERT INTO {} (user_id, name, race, profession, stamina, skill, luck, sneak, speed, silver, gold, rations, experience, notoriety, days, scrolls, paragraph, \
+	co_await db::co_query(fmt::format("INSERT INTO {} (user_id, name, race, profession, stamina, skill, luck, sneak, speed, silver, gold, rations, experience, notoriety, days, scrolls, paragraph, \
 	 armour, weapon, armour_rating, weapon_rating, lastuse, laststrike, pinned, muted, mana, manatick, gender, breadcrumb_trail, last_resurrect) \
 	 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
 	 ON DUPLICATE KEY UPDATE name = ?, race = ?, profession = ?, stamina = ?, skill = ?, luck = ?, sneak = ?, speed = ?, silver = ?, gold = ?, rations = ?, experience = ?, notoriety = ?, days = ?, scrolls = ?, paragraph = ?, \
@@ -857,13 +866,13 @@ bool player::save(dpp::snowflake user_id, bool put_backup) {
 	);
 
 	if (put_backup) {
-		save(user_id, false);
+		co_await save(user_id, false);
 	}
 
-	return true;
+	co_return true;
 }
 
-void player::insert_owned_list(dpp::snowflake user_id, const std::vector<item>& items) {
+dpp::task<void> player::insert_owned_list(dpp::snowflake user_id, const std::vector<item>& items) {
 	db::paramlist p;
 	std::string query{"INSERT INTO game_owned_items (user_id, item_desc, item_flags, qty) VALUES"};
 	for (const item& item : items) {
@@ -873,10 +882,10 @@ void player::insert_owned_list(dpp::snowflake user_id, const std::vector<item>& 
 			query += "(?,?,?,?),";
 		}
 	}
-	run_inventory_insert_query(query, p);
+	co_await run_inventory_insert_query(query, p);
 }
 
-void player::insert_owned_list(dpp::snowflake user_id, const std::vector<stacked_item>& items) {
+dpp::task<void> player::insert_owned_list(dpp::snowflake user_id, const std::vector<stacked_item>& items) {
 	db::paramlist p;
 	std::string query{"INSERT INTO game_owned_items (user_id, item_desc, item_flags, qty) VALUES"};
 	for (const stacked_item& item : items) {
@@ -886,15 +895,15 @@ void player::insert_owned_list(dpp::snowflake user_id, const std::vector<stacked
 			query += "(?,?,?,?),";
 		}
 	}
-	run_inventory_insert_query(query, p);
+	co_await run_inventory_insert_query(query, p);
 }
 
-void player::run_inventory_insert_query(std::string &query, const db::paramlist &p) {
+dpp::task<void> player::run_inventory_insert_query(std::string &query, const db::paramlist &p) {
 	if (p.empty()) {
-		return;
+		co_return;
 	}
 	query.pop_back();
-	db::query(query, p);
+	co_await db::co_query(query, p);
 }
 
 dpp::task<void> player::add_flag(const std::string flag, long p) {

@@ -61,7 +61,7 @@ dpp::task<void> send_chat(dpp::snowflake user_id, uint32_t paragraph, const std:
 		co_await db::co_query("INSERT INTO game_chat_events (event_type, user_id, location_id, message) VALUES(?,?,?,?)",
 			  {type, user_id, paragraph, dpp::utility::utf8substr(message, 0, 140)});
 	}
-	ssod::standalone::refresh_chat(paragraph, user_id, message, type);
+	co_await ssod::standalone::refresh_chat(paragraph, user_id, message, type);
 	co_return;
 }
 
@@ -245,7 +245,7 @@ dpp::task<void> game_input(const dpp::form_submit_t & event) {
 	if (!(co_await player_is_live(event))) {
 		co_return;
 	}
-	player p = get_live_player(event);
+	player p = co_await get_live_player(event);
 	dpp::cluster& bot = *(event.owner);
 	bool claimed{true};
 	if (event.components.empty() || !std::holds_alternative<std::string>(event.components[0].value)) {
@@ -332,7 +332,7 @@ dpp::task<void> game_input(const dpp::form_submit_t & event) {
 	if (claimed) {
 		p.event = event;
 		update_live_player(event, p);
-		p.save(event.command.usr.id);
+		co_await p.save(event.command.usr.id);
 		co_await continue_game(event, p);
 	}
 	//sentry::end_user_transaction();
@@ -344,7 +344,7 @@ dpp::task<void> game_select(const dpp::select_click_t &event) {
 		co_return;
 	}
 	bool claimed{false};
-	player p = get_live_player(event);
+	player p = co_await get_live_player(event);
 	dpp::cluster& bot = *(event.owner);
 	std::string custom_id = security::decrypt(event.custom_id);
 	if (custom_id.empty()) {
@@ -597,7 +597,7 @@ dpp::task<void> game_select(const dpp::select_click_t &event) {
 	if (claimed) {
 		p.event = event;
 		update_live_player(event, p);
-		p.save(event.command.usr.id);
+		co_await p.save(event.command.usr.id);
 		co_await continue_game(event, p);
 	}
 	//sentry::end_user_transaction();
@@ -609,7 +609,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 		co_return;
 	}
 	dpp::cluster& bot = *(event.owner);
-	player p = get_live_player(event);
+	player p = co_await get_live_player(event);
 	bool claimed = false;
 	if (p.state != state_play || event.custom_id.empty()) {
 		co_return;
@@ -873,7 +873,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 	} else if (parts[0] == "respawn") {
 		co_await p.drop_everything();
 		/* Load backup of player and save over the current */
-		player new_p = player(event.command.usr.id, true);
+		player new_p = co_await player::load(event.command.usr.id, true);
 		/* Keep experience points only (HARDCORE!!!) */
 		new_p.experience = p.experience;
 		new_p.in_combat = false;
@@ -895,7 +895,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 		co_await db::co_query("DELETE FROM criticals WHERE user_id = ?", { event.command.usr.id });
 		co_await db::co_query("DELETE FROM passive_effect_status WHERE user_id = ?", { event.command.usr.id });
 		update_live_player(event, new_p);
-		new_p.save(event.command.usr.id);
+		co_await new_p.save(event.command.usr.id);
 		co_await achievement_check("RESPAWN", event, p, {});
 		p = new_p;
 		claimed = true;
@@ -909,7 +909,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 			/* Load backup of player and use its stamina and skill, respawn at the
 			* start of its breadcrumb trail.
 			*/
-			player new_p = player(event.command.usr.id, true);
+			player new_p = co_await player::load(event.command.usr.id, true);
 			p.in_combat = false;
 			p.stamina = new_p.stamina;
 			p.skill = new_p.skill;
@@ -926,7 +926,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 			p.event = event;
 			p.state = state_play;
 			update_live_player(event, p);
-			p.save(event.command.usr.id);
+			co_await p.save(event.command.usr.id);
 			claimed = true;
 			co_await achievement_check("RESURRECT", event, p, {});
 		}
@@ -1159,7 +1159,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 		claimed = true;
 	} else if (parts[0] == "pvp_reject" && p.stamina > 0) {
 		p.in_pvp_picker = false;
-		player p2 = get_pvp_opponent(event.command.usr.id, event.from());
+		player p2 = co_await get_pvp_opponent(event.command.usr.id, event.from());
 		dpp::snowflake opponent = get_pvp_opponent_id(event.command.usr.id);
 		dpp::message m = dpp::message(tr("PVP_REJECTED", event, "<@" + opponent.str() +  ">",  p.name)).set_allowed_mentions(true, false, false, false, {}, {});
 		m.channel_id = p2.event.command.channel_id;
@@ -1174,7 +1174,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 				.set_emoji(sprite::magic05.name, sprite::magic05.id)
 			)
 		);
-		p = end_pvp_combat(event);
+		p = co_await end_pvp_combat(event);
 		if (p2.event.from()) {
 			p2.event.edit_original_response(m);
 		}
@@ -1183,9 +1183,9 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 	} else if (parts[0] == "pvp_accept" && p.stamina > 0) {
 		dpp::snowflake opponent = get_pvp_opponent_id(event.command.usr.id);
 		co_await accept_pvp(event.command.usr.id, opponent);
-		player p2 = get_pvp_opponent(event.command.usr.id, event.from());
+		player p2 = co_await get_pvp_opponent(event.command.usr.id, event.from());
 		p.in_pvp_picker = false;
-		p = set_in_pvp_combat(event);
+		p = co_await set_in_pvp_combat(event);
 		co_await update_opponent_message(event, co_await get_pvp_round(p2.event), std::stringstream());
 		co_await achievement_check("PVP_ACCEPT", event, p, {{"opponent", opponent.str()}});
 		claimed = true;
@@ -1207,7 +1207,7 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 	if (claimed) {
 		p.event = event;
 		update_live_player(event, p);
-		p.save(event.command.usr.id);
+		co_await p.save(event.command.usr.id);
 		co_await continue_game(event, p);
 	}
 	//sentry::end_user_transaction();
@@ -1693,7 +1693,7 @@ dpp::task<void> continue_game(const dpp::interaction_create_t& event, player p, 
 			case nav_type_respawn:
 				bot.log(dpp::ll_info, event.command.usr.id.str() + " died; nav_type_respawn visible on paragraph " + std::to_string(location.id));
 				co_await death(p, cb);
-				p.save(event.command.usr.id);
+				co_await p.save(event.command.usr.id);
 				update_live_player(event, p);
 				respawn_button_shown = true;
 				break;
@@ -1739,7 +1739,7 @@ dpp::task<void> continue_game(const dpp::interaction_create_t& event, player p, 
 
 	co_await do_toasts(p, cb);
 
-	p.save(event.command.usr.id);
+	co_await p.save(event.command.usr.id);
 	update_live_player(event, p);
 
 	if (enabled_links > 0 && p.stamina > 0) {

@@ -173,7 +173,7 @@ dpp::task<void> check_effects(dpp::cluster& bot) {
 		dpp::interaction_create_t event;
 		event.command.usr.id = atoll(row.at("user_id"));
 		if (co_await player_is_live(event)) {
-			player player = get_live_player(event);
+			player player = co_await get_live_player(event);
 			/* Initialise this paragraph 'empty' as we don't want to parse it and trigger any changes within */
 			paragraph p;
 			if (player.event.command.usr.id.empty()) {
@@ -187,7 +187,7 @@ dpp::task<void> check_effects(dpp::cluster& bot) {
 					p = v.p;
 					player = std::move(v.current_player);
 					update_live_player(event, player);
-					player.save(event.command.usr.id);
+					co_await player.save(event.command.usr.id);
 				}
 				co_await db::co_query("UPDATE passive_effect_status SET current_state = 'withdrawl', last_transition_time = UNIX_TIMESTAMP() WHERE id = ?", {row.at("id")});
 				bot.log(dpp::ll_debug, "Passive effect " + row.at("type") + "/" + row.at("requirements") + " on player " + event.command.usr.id.str() + " moved to state 'withdrawl'");
@@ -196,7 +196,7 @@ dpp::task<void> check_effects(dpp::cluster& bot) {
 					auto v = co_await js::co_run(row.at("on_after"), p, player, {});
 					player = std::move(v.current_player);
 					update_live_player(event, player);
-					player.save(event.command.usr.id);
+					co_await player.save(event.command.usr.id);
 				}
 				co_await db::co_query("DELETE FROM passive_effect_status WHERE id = ?", {row.at("id")});
 				bot.log(dpp::ll_debug, "Passive effect " + row.at("type") + "/" + row.at("requirements") + " on player " + event.command.usr.id.str() + " ended");

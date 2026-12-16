@@ -106,8 +106,8 @@ dpp::task<void> admin_command::route(const dpp::slashcommand_t &event)
 			co_return;
 		}
 		co_await db::co_query("UPDATE game_users SET paragraph = ? WHERE user_id = ?", {check[0].at("id"), event.command.usr.id});
-		player p(event.command.usr.id);
-		p.save(event.command.usr.id);
+		player p = co_await player::load(event.command.usr.id);
+		co_await p.save(event.command.usr.id);
 		p.state = state_play;
 		p.after_fragment = 0;
 		p.combatant = {};
@@ -132,9 +132,9 @@ dpp::task<void> admin_command::route(const dpp::slashcommand_t &event)
 		}
 		uint64_t id = atoll(rs[0].at("user_id"));
 		// Get the backup copy of the user
-		player p(id, true);
+		player p = co_await player::load(id, true);
 		// Write the backup copy to the live copy
-		p.save(id, false);
+		co_await p.save(id, false);
 		event.reply(dpp::message(user + " has been reset.").set_flags(dpp::m_ephemeral));
 		bot.log(dpp::ll_info, "ADMIN RESET by " + event.command.usr.global_name + " -> " + user);
 	}

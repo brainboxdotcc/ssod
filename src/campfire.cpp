@@ -39,7 +39,7 @@ dpp::task<void> campfire(const dpp::interaction_create_t& event, player p) {
 	content << "## " << tr("CAMPFIRE", event) << "\n\n";
 
 	/* All available recipes - this is cached with 5 minute expiry */
-	auto recipes = db::query("SELECT food.id, food.name, food.description, GROUP_CONCAT(ingredient_name ORDER BY ingredient_name) AS ingredients, stamina_change, skill_change, luck_change, speed_change, value FROM food JOIN ingredients ON food_id = food.id GROUP BY food.id, food.name, food.description ORDER BY value DESC", {}, 300.0);
+	auto recipes = co_await db::co_query("SELECT food.id, food.name, food.description, GROUP_CONCAT(ingredient_name ORDER BY ingredient_name) AS ingredients, stamina_change, skill_change, luck_change, speed_change, value FROM food JOIN ingredients ON food_id = food.id GROUP BY food.id, food.name, food.description ORDER BY value DESC");
 	/* All the user's available ingredients and cooked food items, not grouped */
 	auto ingredients = co_await db::co_query(
 		"SELECT DISTINCT game_owned_items.id, item_desc FROM game_owned_items JOIN ingredients ON item_desc = ingredient_name WHERE user_id = ?"

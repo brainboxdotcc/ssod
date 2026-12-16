@@ -88,7 +88,7 @@ namespace listeners {
 			dpp::interaction_create_t e;
 			e.command.usr.id = user_id;
 			if (co_await player_is_live(e)) {
-				player p = get_live_player(e, false);
+				player p = co_await get_live_player(e, false);
 				p.pickup_possession(stacked_item{ .name = "skill potion", .flags = "SK+5", .qty = 1});
 				p.pickup_possession(stacked_item{ .name = "stamina potion", .flags = "ST+5", .qty = 1});
 				p.inv_change = true;
@@ -98,7 +98,7 @@ namespace listeners {
 				p.add_toast({ .message = "## A loot drop has arrived!\n\nYou have received a stamina potion and a skill potion!", .image = "potions.jpg" });
 				p.last_resurrect = time(nullptr) - 3600;
 				update_live_player(p.event, p);
-				p.save(user_id);
+				co_await p.save(user_id);
 			}
 			co_await db::co_query("DELETE FROM potion_drops WHERE user_id = ?", {user_id});
 		}

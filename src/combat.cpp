@@ -50,19 +50,23 @@ void remove_pvp(const dpp::snowflake id) {
 	}
 }
 
-player get_pvp_opponent(const dpp::snowflake id, dpp::discord_client* shard) {
-	std::lock_guard<std::mutex> l(pvp_list_lock);
-	auto p1 = pvp_list.find(id);
-	if (p1 != pvp_list.end()) {
-		dpp::interaction_create_t tmp(shard->creator, shard->shard_id, "");
-		tmp.command.usr.id = p1->second.opponent;
-		return get_live_player(tmp, false);
+dpp::task<player> get_pvp_opponent(const dpp::snowflake id, dpp::discord_client* shard) {
+	dpp::snowflake opponent;
+	{
+		std::lock_guard<std::mutex> l(pvp_list_lock);
+		auto p1 = pvp_list.find(id);
+		if (p1 == pvp_list.end()) {
+			co_return player();
+		}
+		opponent = p1->second.opponent;
 	}
-	return player();
+	dpp::interaction_create_t tmp(shard->creator, shard->shard_id, "");
+	tmp.command.usr.id = opponent;
+	co_return co_await get_live_player(tmp, false);
 }
 
 dpp::task<void> challenge_pvp(const dpp::interaction_create_t& event, const dpp::snowflake opponent) {
-	player p = get_live_player(event, false);
+	player p = co_await get_live_player(event, false);
 	{
 		std::lock_guard<std::mutex> l(pvp_list_lock);
 		pvp_list[event.command.usr.id] = {
@@ -78,7 +82,7 @@ dpp::task<void> challenge_pvp(const dpp::interaction_create_t& event, const dpp:
 			.last_updated = time(nullptr),
 		};
 	}
-	player p2 = get_pvp_opponent(event.command.usr.id, event.from());
+	player p2 = co_await get_pvp_opponent(event.command.usr.id, event.from());
 	co_await send_chat(event.command.usr.id, p.paragraph, p2.name, "combat");
 	dpp::message m = dpp::message(tr("CHALLENGE_PVP", event, opponent.str(), p.name)).set_allowed_mentions(true, false, false, false, {}, {});
 	m.channel_id = p2.event.command.channel_id;
@@ -117,20 +121,20 @@ dpp::snowflake get_pvp_opponent_id(const dpp::snowflake id) {
 	return 0ull;
 }
 
-void update_save_opponent(const dpp::interaction_create_t& event, player p) {
+dpp::task<void> update_save_opponent(const dpp::interaction_create_t& event, player p) {
 	dpp::snowflake o = get_pvp_opponent_id(event.command.usr.id);
 	dpp::interaction_create_t tmp(event.owner, event.from()->shard_id, "");
 	tmp.command.usr.id = o;
 	update_live_player(tmp, p);
 	if (!o.empty()) {
-		p.save(o);
+		co_await p.save(o);
 	}
 }
 
-player set_in_pvp_combat(const dpp::interaction_create_t& event) {
-	player p1 = get_live_player(event, false);
+dpp::task<player> set_in_pvp_combat(const dpp::interaction_create_t& event) {
+	player p1 = co_await get_live_player(event, false);
 	p1.in_combat = true;
-	player p2 = get_pvp_opponent(event.command.usr.id, event.from());
+	player p2 = co_await get_pvp_opponent(event.command.usr.id, event.from());
 	dpp::snowflake oid = get_pvp_opponent_id(event.command.usr.id);
 	dpp::interaction_create_t tmp(event.owner, event.from()->shard_id, "");
 	tmp.command.usr.id = oid;
@@ -139,34 +143,34 @@ player set_in_pvp_combat(const dpp::interaction_create_t& event) {
 	p2.challenged_by = event.command.usr.id;
 	update_live_player(event, p1);
 	update_live_player(tmp, p2);
-	return p1;
+	co_return p1;
 }
 
 dpp::task<void> update_opponent_message(const dpp::interaction_create_t& event, dpp::message m, const std::stringstream& output) {
 	m.embeds[0].description += output.str();
 	if (has_active_pvp(event.command.usr.id)) {
-		player opponent = get_pvp_opponent(event.command.usr.id, event.from());
+		player opponent = co_await get_pvp_opponent(event.command.usr.id, event.from());
 
 		if (ssod::standalone::is_connected(opponent.event.command.usr.id)) {
 			ssod::standalone::output_message(opponent.event.command.usr.id, m);
 		} else if (opponent.event.from()) {
 			auto cc = co_await opponent.event.co_edit_original_response(m);
 			if (cc.is_error()) {
-				player p = get_live_player(event, false);
+				player p = co_await get_live_player(event, false);
 				if (opponent.stamina > 0 && p.stamina > 0) {
 					opponent.stamina = 0;
 					opponent.in_pvp_picker = false;
 					p.in_pvp_picker = false;
-					opponent.save(event.command.usr.id);
+					co_await opponent.save(event.command.usr.id);
 					update_live_player(event, p);
-					update_save_opponent(event, opponent);
+					co_await update_save_opponent(event, opponent);
 					co_await update_opponent_message(event, co_await get_pvp_round(opponent.event), std::stringstream(tr("TIMEOUT", event, opponent.name)));
 					co_await update_opponent_message(opponent.event, co_await get_pvp_round(event), std::stringstream(tr("TIMEOUT", event, opponent.name)));
-					p = end_pvp_combat(event);
+					p = co_await end_pvp_combat(event);
 					/* To the victor go the spoils */
 					co_await p.add_experience(opponent.xp_worth());
 					co_await send_chat(opponent.event.command.usr.id, p.paragraph, tr("WHIMS", event), "death");
-					update_save_opponent(event, opponent);
+					co_await update_save_opponent(event, opponent);
 				}
 			}
 		}
@@ -193,11 +197,11 @@ dpp::task<void> accept_pvp(const dpp::snowflake id1, const dpp::snowflake id2) {
 	co_return;
 }
 
-player end_pvp_combat(const dpp::interaction_create_t& event) {
-	player p1 = get_live_player(event, false);
+dpp::task<player> end_pvp_combat(const dpp::interaction_create_t& event) {
+	player p1 = co_await get_live_player(event, false);
 	p1.in_combat = false;
 	p1.challenged_by = 0;
-	player p2 = get_pvp_opponent(event.command.usr.id, event.from());
+	player p2 = co_await get_pvp_opponent(event.command.usr.id, event.from());
 	dpp::snowflake oid = get_pvp_opponent_id(event.command.usr.id);
 	dpp::interaction_create_t tmp(event.owner, event.from()->shard_id, "");
 	tmp.command.usr.id = oid;
@@ -206,7 +210,7 @@ player end_pvp_combat(const dpp::interaction_create_t& event) {
 	update_live_player(event, p1);
 	update_live_player(tmp, p2);
 	remove_pvp(event.command.usr.id);
-	return p1;
+	co_return p1;
 }
 
 bool has_active_pvp(const dpp::snowflake id) {
@@ -247,24 +251,24 @@ dpp::task<void> end_abandoned_pvp() {
 			/* Five minutes without action, PvP is forfeit to the other player */
 			dpp::interaction_create_t event(&get_bot(), 0, "");
 			event.command.usr.id = id;
-			player p = get_live_player(event, false);
+			player p = co_await get_live_player(event, false);
 			event.shard = p.event.shard;
 			event.owner = p.event.owner;
-			player opponent = get_pvp_opponent(event.command.usr.id, event.from());
+			player opponent = co_await get_pvp_opponent(event.command.usr.id, event.from());
 			if (opponent.stamina > 0 && p.stamina > 0) {
 				p.stamina = 0;
 				p.in_pvp_picker = false;
 				opponent.in_pvp_picker = false;
-				p.save(event.command.usr.id);
+				co_await p.save(event.command.usr.id);
 				update_live_player(event, p);
-				update_save_opponent(event, opponent);
+				co_await update_save_opponent(event, opponent);
 				co_await update_opponent_message(event, co_await get_pvp_round(opponent.event), std::stringstream(tr("TIMEOUT5", event, p.name)));
 				co_await update_opponent_message(opponent.event, co_await get_pvp_round(event), std::stringstream(tr("TIMEOUT5", event, p.name)));
-				p = end_pvp_combat(event);
+				p = co_await end_pvp_combat(event);
 				/* To the victor go the spoils */
 				co_await opponent.add_experience(p.xp_worth());
-				p.save(event.command.usr.id);
-				opponent.save(pvp.opponent);
+				co_await p.save(event.command.usr.id);
+				co_await opponent.save(pvp.opponent);
 				co_await send_chat(event.command.usr.id, p.paragraph, tr("RAVAGES", event), "death");
 				co_await achievement_check("PVP_TIMEOUT", event, p);
 			}
@@ -283,8 +287,8 @@ dpp::task<dpp::message> get_pvp_round(const dpp::interaction_create_t& event) {
 	dpp::message m;
 	component_builder cb(m);
 	std::stringstream output;
-	player opponent = get_pvp_opponent(event.command.usr.id, event.from());
-	player p = get_live_player(event, false);
+	player opponent = co_await get_pvp_opponent(event.command.usr.id, event.from());
+	player p = co_await get_live_player(event, false);
 	bool turn = is_my_pvp_turn(event.command.usr.id);
 
 	output << "### " << p.name << " vs " << opponent.name << "\n";
@@ -343,7 +347,7 @@ dpp::task<dpp::message> get_pvp_round(const dpp::interaction_create_t& event) {
 	if (p.stamina < 1) {
 		co_await death(p, cb);
 		co_await achievement_check("PVP_LOSE", event, p, {});
-		p.save(event.command.usr.id);
+		co_await p.save(event.command.usr.id);
 		update_live_player(event, p);
 	}
 	else if (opponent.stamina < 1) {
@@ -407,7 +411,7 @@ dpp::task<bool> pvp_combat_nav(const dpp::button_click_t& event, player p, const
 		co_return false;
 	}
 	bool claimed{false};
-	player opponent = get_pvp_opponent(event.command.usr.id, event.from());
+	player opponent = co_await get_pvp_opponent(event.command.usr.id, event.from());
 	dpp::snowflake oid = get_pvp_opponent_id(event.command.usr.id);
 	std::stringstream output1, output2;
 
@@ -564,13 +568,13 @@ dpp::task<bool> pvp_combat_nav(const dpp::button_click_t& event, player p, const
 	}
 
 	if (claimed) {
-		p.save(event.command.usr.id);
+		co_await p.save(event.command.usr.id);
 		update_live_player(event, p);
-		update_save_opponent(event, opponent);
+		co_await update_save_opponent(event, opponent);
 		co_await update_opponent_message(event, co_await get_pvp_round(opponent.event), output2);
 		co_await continue_pvp_combat(event, p, output1);
 		if (p.stamina < 1 || opponent.stamina < 1) {
-			p = end_pvp_combat(event);
+			p = co_await end_pvp_combat(event);
 			/* To the victor go the spoils */
 			if (opponent.stamina < 1) {
 				co_await p.add_experience(opponent.xp_worth());
@@ -579,9 +583,9 @@ dpp::task<bool> pvp_combat_nav(const dpp::button_click_t& event, player p, const
 				co_await opponent.add_experience(p.xp_worth());
 				co_await send_chat(event.command.usr.id, p.paragraph, opponent.name, "death");
 			}
-			p.save(event.command.usr.id);
+			co_await p.save(event.command.usr.id);
 			update_live_player(event, p);
-			update_save_opponent(event, opponent);
+			co_await update_save_opponent(event, opponent);
 		}
 		co_return true;
 	}
@@ -943,7 +947,7 @@ dpp::task<void> continue_combat(const dpp::interaction_create_t& event, player p
 			co_await achievement_check("COMBAT_PLAYER_DEAD", event, p, {{"enemy", p.combatant.name}});
 			bot.log(dpp::ll_info, event.command.usr.id.str() + " died; lost in PvE combat on paragraph " + std::to_string(p.paragraph));
 			co_await death(p, cb);
-			p.save(event.command.usr.id);
+			co_await p.save(event.command.usr.id);
 			update_live_player(event, p);
 			CombatEnded = true;
 		} else if (EStamina < 1) {
@@ -1039,7 +1043,7 @@ dpp::task<void> continue_combat(const dpp::interaction_create_t& event, player p
 		}
 	}
 
-	p.save(event.command.usr.id);
+	co_await p.save(event.command.usr.id);
 	update_live_player(event, p);
 	cb.add_embed(embed);
 	co_await do_toasts(p, cb);

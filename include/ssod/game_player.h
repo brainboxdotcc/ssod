@@ -303,8 +303,15 @@ struct player {
 	 */
 	~player();
 	player(bool reroll = false);
-	player(dpp::snowflake user_id, bool get_backup = false);
-	bool save(dpp::snowflake user_id, bool put_backup = false);
+	/**
+	 * @brief Load a fully constructed player from the database.
+	 * @param user_id Discord user ID
+	 * @param get_backup Load the original character instead of the live character
+	 * @return Loaded player
+	 */
+	static dpp::task<player> load(dpp::snowflake user_id, bool get_backup = false);
+	player(dpp::snowflake user_id, bool get_backup = false) = delete;
+	dpp::task<bool> save(dpp::snowflake user_id, bool put_backup = false);
 	dpp::snowflake get_user() const;
 	void strike();
 	void reset_to_spawn_point();
@@ -379,14 +386,24 @@ struct player {
 
 	bool convert_rations(const item& i);
 
-	void run_inventory_insert_query(std::string &query, const std::vector<db::parameter_type> &p);
+	dpp::task<void> run_inventory_insert_query(std::string &query, const std::vector<db::parameter_type> &p);
 
-	void insert_owned_list(dpp::snowflake user_id, const std::vector<item>& items);
-	void insert_owned_list(dpp::snowflake user_id, const std::vector<stacked_item>& items);
+	dpp::task<void> insert_owned_list(dpp::snowflake user_id, const std::vector<item>& items);
+	dpp::task<void> insert_owned_list(dpp::snowflake user_id, const std::vector<stacked_item>& items);
 
 	void set_reg(uint8_t index, long value);
 
 	long get_reg(uint8_t index) const;
+
+private:
+	/**
+	 * @brief Construct a player from retrieved database rows.
+	 * @param a_row Character rows
+	 * @param res Owned items
+	 * @param rs Original spells and herbs
+	 * @param get_backup Restore original equipment and magic
+	 */
+	player(const db::resultset& a_row, const db::resultset& res, const db::resultset& rs, bool get_backup);
 };
 
 using player_list = std::unordered_map<dpp::snowflake, player>;
@@ -397,7 +414,7 @@ player get_registering_player(const dpp::interaction_create_t& event);
 void update_registering_player(const dpp::interaction_create_t& event, player p);
 void move_from_registering_to_live(const dpp::interaction_create_t& event, player p);
 dpp::task<bool> player_is_live(const dpp::interaction_create_t& event);
-player get_live_player(const dpp::interaction_create_t& event, bool update_event = true);
+dpp::task<player> get_live_player(const dpp::interaction_create_t& event, bool update_event = true);
 void update_live_player(const dpp::interaction_create_t& event, player p);
 dpp::task<void> delete_live_player(const dpp::interaction_create_t& event);
 dpp::task<void> cleanup_idle_live_players();

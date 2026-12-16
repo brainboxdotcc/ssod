@@ -32,7 +32,7 @@ dpp::slashcommand reset_command::register_command(dpp::cluster& bot)
 		if (!(co_await player_is_live(event))) {
 			co_return;
 		}
-		player p = get_live_player(event);
+		player p = co_await get_live_player(event);
 		if (p.state != state_play || event.custom_id.empty()) {
 			co_return;
 		}

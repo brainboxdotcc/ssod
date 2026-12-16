@@ -107,12 +107,14 @@ dpp::task<bool> npc_chat(const dpp::interaction_create_t& event, player& p, cons
 						continue_game(event, p, true).sync_wait();
 						return;
 					}
-					db::query(
+					db::query_callback(
 						"INSERT INTO game_chat_events (event_type, npc_id, location_id, message) VALUES(?,?,?,?)",
-						{"chat", selected_npc.at("id"), p.paragraph, dpp::utility::utf8substr(npc_reply, 0, 512)}
+						{"chat", selected_npc.at("id"), p.paragraph, dpp::utility::utf8substr(npc_reply, 0, 512)},
+						[&bot, event, p, selected_npc, npc_reply](const db::resultset& results) {
+							bot.log(dpp::ll_info, "NPC reply: " + selected_npc.at("name") + " -> " + npc_reply);
+							continue_game(event, p, true).sync_wait();
+						}
 					);
-					bot.log(dpp::ll_info, "NPC reply: " + selected_npc.at("name") + " -> " + npc_reply);
-					continue_game(event, p, true).sync_wait();
 				});
 			}
 			catch (const std::exception& e) {

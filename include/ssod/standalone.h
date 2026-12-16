@@ -100,7 +100,7 @@ public:
 	 * @param message message raw text
 	 * @param event_type chat event type
 	 */
-	static void refresh_chat(uint32_t paragraph, dpp::snowflake sender, const std::string& message, const std::string& event_type);
+	static dpp::task<void> refresh_chat(uint32_t paragraph, dpp::snowflake sender, const std::string& message, const std::string& event_type);
 
 	/**
 	 * @brief Handle a newly established websocket connection

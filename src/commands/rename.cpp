@@ -33,7 +33,7 @@ static dpp::task<void> autocomplete(dpp::cluster& bot, const dpp::autocomplete_t
 	if (!(co_await player_is_live(event))) {
 		co_return;
 	}
-	player p = get_live_player(event, false);
+	player p = co_await get_live_player(event, false);
 	dpp::interaction_response ir(dpp::ir_autocomplete_reply);
 	const std::string search = dpp::lowercase(uservalue);
 	int count = 0;
@@ -78,7 +78,7 @@ dpp::task<void> rename_command::route(const dpp::slashcommand_t &event)
 
 	std::string oldname = std::get<std::string>(event.get_parameter("item"));
 	std::string newname = std::get<std::string>(event.get_parameter("name"));
-	player p = get_live_player(event, false);
+	player p = co_await get_live_player(event, false);
 	newname = replace_string(newname, ";", "");
 
 	auto r = co_await db::co_query("SELECT * FROM game_item_descs WHERE (name = ? OR name = ?) AND (quest_item = 1 OR sellable = 0)", {oldname, newname});
@@ -115,7 +115,7 @@ dpp::task<void> rename_command::route(const dpp::slashcommand_t &event)
 		}
 	}
 	update_live_player(event, p);
-	p.save(event.command.usr.id);
+	co_await p.save(event.command.usr.id);
 	event.reply(dpp::message().add_embed(embed).set_flags(dpp::m_ephemeral));
 	co_return;
 }

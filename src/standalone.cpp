@@ -305,21 +305,22 @@ dpp::task<std::string> standalone::link(dpp::snowflake user_id) {
 
 void standalone::init(dpp::cluster &bot, const std::string &address, uint16_t port) {
 	cluster = &bot;
-	auto linked = db::query("SELECT user_id FROM standalone_discord_auth");
-	{
-		std::unique_lock lock(linked_users_mutex);
-		for (const auto& row : linked) {
-			linked_users.insert(std::stoull(row.at("user_id")));
+	db::query_callback("SELECT user_id FROM standalone_discord_auth", {}, [address, port](const db::resultset& linked) {
+		{
+			std::unique_lock lock(linked_users_mutex);
+			for (const auto& row : linked) {
+				linked_users.insert(std::stoull(row.at("user_id")));
+			}
 		}
-	}
-	std::thread([address, port]() {
-		dpp::utility::set_thread_name("app/ws-server");
-		drogon::app()
-			.addListener(address, port)
-			.setThreadNum(2)
-			.disableSigtermHandling()
-			.run();
-	}).detach();
+		std::thread([address, port]() {
+			dpp::utility::set_thread_name("app/ws-server");
+			drogon::app()
+				.addListener(address, port)
+				.setThreadNum(2)
+				.disableSigtermHandling()
+				.run();
+		}).detach();
+	});
 }
 
 void sign_custom_ids(json &value) {
@@ -620,7 +621,7 @@ uint64_t standalone::steam_id(dpp::snowflake user_id) {
 	return state ? state->steam_id : 0;
 }
 
-void standalone::refresh_chat(uint32_t paragraph, dpp::snowflake sender, const std::string& message, const std::string& event_type) {
+dpp::task<void> standalone::refresh_chat(uint32_t paragraph, dpp::snowflake sender, const std::string& message, const std::string& event_type) {
 	std::vector<dpp::snowflake> recipients;
 
 	{
@@ -637,7 +638,7 @@ void standalone::refresh_chat(uint32_t paragraph, dpp::snowflake sender, const s
 		dpp::interaction_create_t event(cluster, 0, "");
 		event.command.usr.id = user_id;
 
-		player p = get_live_player(event, false);
+		player p = co_await get_live_player(event, false);
 
 		if (p.state == state_play && p.paragraph == paragraph) {
 			standalone::output(user_id, {
