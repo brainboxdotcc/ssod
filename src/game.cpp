@@ -265,8 +265,14 @@ dpp::task<void> game_input(const dpp::form_submit_t & event) {
 		amount = std::min(amount, p.gold);
 		amount = std::min(amount, p.max_gold() - balance_amount);
 		if (p.gold > 0 && amount > 0) {
+			const player before = p;
 			p.add_gold(-amount);
-			co_await db::co_query("INSERT INTO game_bank (owner_id, item_desc, item_flags) VALUES(?,'__GOLD__',?)", {event.command.usr.id, amount});
+			json transfer = {{"kind", "bank_deposit_gold"}, {"amount", amount}, {"maximum", p.max_gold()}};
+			if (!(co_await p.save_transfer(event.command.usr.id, before, transfer))) {
+				event.reply("The transfer could not be completed. Please try again.");
+				co_return;
+			}
+			update_live_player(event, p);
 			co_await achievement_check("BANK_DEPOSIT_GOLD", event, p, {{"amount", std::to_string(amount)}});
 		}
 		claimed = true;
@@ -320,12 +326,16 @@ dpp::task<void> game_input(const dpp::form_submit_t & event) {
 		long balance_amount = atol(bank_amount[0].at("gold"));
 		/* Can't withdraw more than is in the bank, or more than you can carry */
 		amount = std::min(amount, balance_amount);
-		amount = std::min(amount, p.max_gold());
+		amount = std::min(amount, p.max_gold() - p.gold);
 		if (balance_amount > 0 && amount > 0) {
+			const player before = p;
 			p.add_gold(amount);
-			/* Coalesce gold in bank to one row */
-			co_await db::co_query("DELETE FROM game_bank WHERE owner_id = ? AND item_desc = '__GOLD__'", {event.command.usr.id});
-			co_await db::co_query("INSERT INTO game_bank (owner_id, item_desc, item_flags) VALUES(?,'__GOLD__',?)", {event.command.usr.id, balance_amount - amount});
+			json transfer = {{"kind", "bank_withdraw_gold"}, {"amount", amount}, {"maximum", p.max_gold()}};
+			if (!(co_await p.save_transfer(event.command.usr.id, before, transfer))) {
+				event.reply("The transfer could not be completed. Please try again.");
+				co_return;
+			}
+			update_live_player(event, p);
 			co_await achievement_check("BANK_WITHDRAW_GOLD", event, p, {{"amount", std::to_string(amount)}});
 		}
 	}
@@ -337,6 +347,28 @@ dpp::task<void> game_input(const dpp::form_submit_t & event) {
 	}
 	//sentry::end_user_transaction();
 	co_return;
+}
+
+/**
+ * @brief Remove one item from the exact selected inventory stack.
+ * @param p Player snapshot
+ * @param name Item name
+ * @param flags Item flags
+ * @return True if the item was removed
+ */
+static bool remove_transfer_item(player& p, const std::string& name, const std::string& flags) {
+	for (auto item = p.possessions.begin(); item != p.possessions.end(); ++item) {
+		if (dpp::lowercase(item->name) == dpp::lowercase(name) && item->flags == (flags.empty() ? "[none]" : flags) && item->qty > 0) {
+			if (item->qty == 1) {
+				p.possessions.erase(item);
+			} else {
+				--item->qty;
+			}
+			p.inv_change = true;
+			return true;
+		}
+	}
+	return false;
 }
 
 dpp::task<void> game_select(const dpp::select_click_t &event) {
@@ -360,11 +392,16 @@ dpp::task<void> game_select(const dpp::select_click_t &event) {
 		if (parts.size() < 2) {
 			parts.emplace_back("[none]");
 		}
-		auto rs = co_await db::co_query("SELECT * FROM game_bank WHERE owner_id = ? AND item_desc = ? AND item_flags = ? LIMIT 1", {event.command.usr.id, parts[0], parts[1]});
-		if (!rs.empty()) {
-			co_await db::co_query("DELETE FROM game_bank WHERE id = ?", { rs[0].at("id") });
+		if (parts[0] != "__GOLD__") {
+			const player before = p;
 			p.pickup_possession(stacked_item{.name = parts[0], .flags = parts[1], .qty = 1 });
 			p.inv_change = true;
+			json transfer = {{"kind", "bank_withdraw_item"}, {"name", parts[0]}, {"flags", parts[1]}};
+			if (!(co_await p.save_transfer(event.command.usr.id, before, transfer))) {
+				event.reply("The transfer could not be completed. Please try again.");
+				co_return;
+			}
+			update_live_player(event, p);
 			co_await achievement_check("BANK_WITHDRAW_ITEM", event, p, {{"item", parts[0]}, {"flags", parts[1]}});
 		}
 		claimed = true;
@@ -377,10 +414,14 @@ dpp::task<void> game_select(const dpp::select_click_t &event) {
 		if (parts.size() >= 2) {
 			flags = parts[1];
 		}
-		if (p.has_possession(parts[0])) {
-			co_await db::co_query("INSERT INTO game_bank (owner_id, item_desc, item_flags) VALUES(?,?,?)", {event.command.usr.id, parts[0], flags});
-			p.drop_possession(item{.name = parts[0], .flags = flags});
-			p.inv_change = true;
+		const player before = p;
+		if (parts[0] != "__GOLD__" && remove_transfer_item(p, parts[0], flags)) {
+			json transfer = {{"kind", "bank_deposit_item"}, {"name", parts[0]}, {"flags", flags}};
+			if (!(co_await p.save_transfer(event.command.usr.id, before, transfer))) {
+				event.reply("The transfer could not be completed. Please try again.");
+				co_return;
+			}
+			update_live_player(event, p);
 			co_await achievement_check("BANK_DEPOSIT_ITEM", event, p, {{"item", parts[0]}, {"flags", flags}});
 		}
 		claimed = true;
@@ -390,20 +431,32 @@ dpp::task<void> game_select(const dpp::select_click_t &event) {
 			sale_info si = co_await get_sale_info(parts[0]);
 			if (dpp::lowercase(parts[0]) != "scroll" && !si.quest_item) {
 				/* Can't drop a scroll (is quest item) */
-				p.drop_possession(item{.name = parts[0], .flags = ""});
-				if (p.armour.name == parts[0]) {
+				const player before = p;
+				const std::string flags = parts.size() >= 2 ? parts[1] : "";
+				if (!remove_transfer_item(p, parts[0], flags)) {
+					event.reply("The item is no longer available.");
+					co_return;
+				}
+				const bool naked = p.armour.name == parts[0];
+				const bool bare_fisted = !naked && p.weapon.name == parts[0];
+				if (naked) {
 					p.armour.name = tr("NO_ARMOUR", event) + " 👙";
 					p.armour.rating = 0;
-					co_await achievement_check("NAKED", event, p, {});
-				} else if (p.weapon.name == parts[0]) {
+				} else if (bare_fisted) {
 					p.weapon.name = tr("NO_WEAPON", event) + " 👊";
 					p.weapon.rating = 0;
+				}
+				json transfer = {{"kind", "floor_drop"}, {"location", p.paragraph}, {"name", parts[0]}, {"flags", flags}};
+				if (!(co_await p.save_transfer(event.command.usr.id, before, transfer))) {
+					event.reply("The transfer could not be completed. Please try again.");
+					co_return;
+				}
+				update_live_player(event, p);
+				if (naked) {
+					co_await achievement_check("NAKED", event, p, {});
+				} else if (bare_fisted) {
 					co_await achievement_check("BARE_FISTED", event, p, {});
 				}
-				/* Drop to floor */
-				co_await db::co_query(
-					"INSERT INTO game_dropped_items (location_id, item_desc, item_flags) VALUES(?,?,?)",
-					{p.paragraph, parts[0], parts.size() >= 2 ? parts[1] : ""});
 				co_await send_chat(event.command.usr.id, p.paragraph, parts[0], "drop");
 				co_await achievement_check("DROP_ITEM", event, p, {{"item", parts[0]}, {"value", si.value}});
 			}
@@ -871,7 +924,15 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 		}
 		claimed = true;
 	} else if (parts[0] == "respawn") {
-		co_await p.drop_everything();
+		json drops = json::array();
+		for (const auto& item : p.possessions) {
+			sale_info value = co_await get_sale_info(item.name);
+			if (!value.quest_item && dpp::lowercase(item.name) != "scroll") {
+				for (long qty = 0; qty < item.qty; ++qty) {
+					drops.push_back({{"name", item.name}, {"flags", item.flags}});
+				}
+			}
+		}
 		/* Load backup of player and save over the current */
 		player new_p = co_await player::load(event.command.usr.id, true);
 		/* Keep experience points only (HARDCORE!!!) */
@@ -890,12 +951,16 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 		new_p.death_xp_loss();
 		new_p.reset_to_spawn_point();
 		new_p.event = event;
+		json transfer = {{"kind", "respawn_drop"}, {"location", p.paragraph}, {"drops", drops}};
+		if (!(co_await new_p.save_transfer(event.command.usr.id, p, transfer))) {
+			event.reply("The transfer could not be completed. Please try again.");
+			co_return;
+		}
+		update_live_player(event, new_p);
 		co_await db::co_query("DELETE FROM timed_flags WHERE user_id = ?", { event.command.usr.id });
 		co_await db::co_query("DELETE FROM kv_store WHERE user_id = ?", { event.command.usr.id });
 		co_await db::co_query("DELETE FROM criticals WHERE user_id = ?", { event.command.usr.id });
 		co_await db::co_query("DELETE FROM passive_effect_status WHERE user_id = ?", { event.command.usr.id });
-		update_live_player(event, new_p);
-		co_await new_p.save(event.command.usr.id);
 		co_await achievement_check("RESPAWN", event, p, {});
 		p = new_p;
 		claimed = true;
@@ -1120,18 +1185,19 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 		}
 		size_t max = co_await p.max_inventory_slots();
 		if (p.possessions.size() < max - 1) {
-			auto rs = co_await db::co_query(
-				"SELECT * FROM game_dropped_items WHERE location_id = ? AND item_desc = ? AND item_flags = ? LIMIT 1",
-				{paragraph, name, flags});
-			if (!rs.empty()) {
-				co_await db::co_query(
-					"DELETE FROM game_dropped_items WHERE location_id = ? AND item_desc = ? AND item_flags = ? LIMIT 1",
-					{paragraph, name, flags});
+			{
+				const player before = p;
 				stacked_item i{.name = name, .flags = flags, .qty = 1 };
 				if (!p.convert_rations({.name = name, .flags = flags})) {
 					p.pickup_possession(i);
 				}
 				p.inv_change = true;
+				json transfer = {{"kind", "floor_pickup"}, {"location", paragraph}, {"name", name}, {"flags", flags}};
+				if (!(co_await p.save_transfer(event.command.usr.id, before, transfer))) {
+					event.reply("The transfer could not be completed. Please try again.");
+					co_return;
+				}
+				update_live_player(event, p);
 				co_await send_chat(event.command.usr.id, p.paragraph, name, "pickup");
 			}
 			co_await achievement_check("PICKUP_FLOOR_ITEM", event, p, {{"name", name}, {"flags", flags}});

@@ -832,41 +832,67 @@ dpp::task<void> player::drop_everything() {
 	inv_change = true;
 }
 
+/**
+ * @brief Serialise the inventory of a player snapshot.
+ * @param p Player snapshot
+ * @return Inventory JSON array
+ */
+static json serialise_inventory(const player& p) {
+	json inventory = json::array();
+	for (const auto& item : p.possessions) {
+		if (item.name != "[none]") {
+			inventory.push_back({{"name", item.name}, {"flags", item.flags}, {"qty", item.qty}});
+		}
+	}
+	for (const auto& item : p.herbs) {
+		if (item.name != "[none]") {
+			inventory.push_back({{"name", item.name}, {"flags", item.flags}, {"qty", 1}});
+		}
+	}
+	for (const auto& item : p.spells) {
+		if (item.name != "[none]") {
+			inventory.push_back({{"name", item.name}, {"flags", item.flags}, {"qty", 1}});
+		}
+	}
+	return inventory;
+}
+
 dpp::task<bool> player::save(dpp::snowflake user_id, bool put_backup) {
+	co_return co_await save_internal(user_id, put_backup, nullptr);
+}
+
+dpp::task<bool> player::save_transfer(dpp::snowflake user_id, const player& before, json transfer) {
+	transfer["old_gold"] = before.gold;
+	transfer["old_rations"] = before.rations;
+	transfer["old_inventory"] = serialise_inventory(before);
+	co_return co_await save_internal(user_id, false, transfer);
+}
+
+dpp::task<bool> player::save_internal(dpp::snowflake user_id, bool put_backup, const json& transfer) {
 	if (user_id.empty()) {
 		co_return false;
 	}
 	tick_mana();
 
-	if (inv_change) {
-		co_await db::co_query("DELETE FROM game_owned_items WHERE user_id = ?", {user_id});
-		co_await insert_owned_list(user_id, possessions);
-		co_await insert_owned_list(user_id, herbs);
-		co_await insert_owned_list(user_id, spells);
-		inv_change = false;
-	}
+	json inventory = inv_change ? serialise_inventory(*this) : json(nullptr);
 	last_use = time(nullptr);
-
 	json crumbs = json::array();
-	if (!put_backup) {
-		for (long p : breadcrumb_trail) {
-			crumbs.push_back(p);
-		}
+	for (long p : breadcrumb_trail) {
+		crumbs.push_back(p);
 	}
-
-	co_await db::co_query(fmt::format("INSERT INTO {} (user_id, name, race, profession, stamina, skill, luck, sneak, speed, silver, gold, rations, experience, notoriety, days, scrolls, paragraph, \
-	 armour, weapon, armour_rating, weapon_rating, lastuse, laststrike, pinned, muted, mana, manatick, gender, breadcrumb_trail, last_resurrect) \
-	 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-	 ON DUPLICATE KEY UPDATE name = ?, race = ?, profession = ?, stamina = ?, skill = ?, luck = ?, sneak = ?, speed = ?, silver = ?, gold = ?, rations = ?, experience = ?, notoriety = ?, days = ?, scrolls = ?, paragraph = ?, \
-	 armour = ?, weapon = ?, armour_rating = ?, weapon_rating = ?, lastuse = ?, laststrike = ?, pinned = ?, muted = ?, mana = ?, manatick = ?, gender = ?, breadcrumb_trail = ?, last_resurrect = ?", put_backup ? "game_default_users" : "game_users"),
-		{user_id, name, race, profession, stamina, skill, luck, sneak, speed, silver, gold, rations, experience, notoriety, days, scrolls, paragraph,
-		armour.name, weapon.name, armour.rating, weapon.rating, last_use, last_strike, pinned, muted, mana, mana_tick, gender, crumbs.dump(), last_resurrect,
-		name, race, profession, stamina, skill, luck, sneak, speed, silver, gold, rations, experience, notoriety, days, scrolls, paragraph,
-		armour.name, weapon.name, armour.rating, weapon.rating, last_use, last_strike, pinned, muted, mana, mana_tick, gender, crumbs.dump(), last_resurrect}
-	);
-
-	if (put_backup) {
-		co_await save(user_id, false);
+	const bool save_inventory = inv_change;
+	db::paramlist parameters{user_id, name, race, profession, stamina, skill, luck, sneak, speed, silver, gold, rations, experience, notoriety, days, scrolls, paragraph, armour.name, weapon.name, armour.rating, weapon.rating, last_use, last_strike, pinned, muted, mana, mana_tick, gender, crumbs.dump(), last_resurrect, put_backup, inventory.dump()};
+	std::string query = "CALL ssod_save_player(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+	if (!transfer.is_null()) {
+		query = "CALL ssod_save_player_transfer(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		parameters.emplace_back(transfer.dump());
+	}
+	const auto result = co_await db::co_query(query, parameters);
+	if (!result.error.empty()) {
+		co_return false;
+	}
+	if (save_inventory) {
+		inv_change = false;
 	}
 
 	co_return true;

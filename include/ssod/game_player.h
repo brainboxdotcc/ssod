@@ -312,6 +312,24 @@ struct player {
 	static dpp::task<player> load(dpp::snowflake user_id, bool get_backup = false);
 	player(dpp::snowflake user_id, bool get_backup = false) = delete;
 	dpp::task<bool> save(dpp::snowflake user_id, bool put_backup = false);
+	/**
+	 * @brief Persist a player and an asset transfer in one database transaction.
+	 * @param user_id Player ID
+	 * @param before Player snapshot before the transfer
+	 * @param transfer Asset transfer details
+	 * @return True on successful commit
+	 */
+	dpp::task<bool> save_transfer(dpp::snowflake user_id, const player& before, json transfer);
+private:
+	/**
+	 * @brief Save a player, optionally with an atomic asset transfer.
+	 * @param user_id Player ID
+	 * @param put_backup Save backup record
+	 * @param transfer Transfer details or JSON null
+	 * @return True on successful commit
+	 */
+	dpp::task<bool> save_internal(dpp::snowflake user_id, bool put_backup, const json& transfer);
+public:
 	dpp::snowflake get_user() const;
 	void strike();
 	void reset_to_spawn_point();

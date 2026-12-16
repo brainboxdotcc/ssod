@@ -244,7 +244,7 @@ namespace db {
 			return false;
 		}
 		mysql_options(&conn.connection, MYSQL_INIT_COMMAND, CONNECT_STRING);
-		int opts = CLIENT_MULTI_RESULTS | CLIENT_MULTI_STATEMENTS | CLIENT_REMEMBER_OPTIONS | CLIENT_IGNORE_SIGPIPE;
+		int opts = CLIENT_PS_MULTI_RESULTS | CLIENT_MULTI_RESULTS | CLIENT_MULTI_STATEMENTS | CLIENT_REMEMBER_OPTIONS | CLIENT_IGNORE_SIGPIPE;
 		conn.connected = mysql_real_connect(&conn.connection, host.c_str(), user.c_str(), pass.c_str(), db.c_str(), port, socket.empty() ? nullptr : socket.c_str(), opts) != nullptr;
 		if (!conn.connected) {
 			creator->log(dpp::ll_error, mysql_error(&conn.connection));
@@ -421,7 +421,11 @@ namespace db {
 				cached_query_res.erase(f);
 			}
 		}
+		#pragma GCC diagnostic push
+		#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+		// ReSharper disable once CppDeprecatedEntity
 		resultset rs = query(format, parameters);
+		#pragma GCC diagnostic pop
 		{
 			std::lock_guard<std::mutex> lock(result_cache_mutex);
 			cached_query_res.erase(r);
@@ -589,11 +593,25 @@ namespace db {
 		//void *qlog = sentry::get_user_transaction();
 		//void* qspan = sentry::db_span(qlog, format, cc.bufs);
 
-		if (!cc.expects_results) {
+		/* CALL metadata is only available after execution. */
+		const auto command = dpp::trim(dpp::lowercase(format));
+		const bool procedure = command.starts_with("call ") || command.starts_with("call\t") || command.starts_with("call\n");
+		if (procedure) {
+			result = mysql_stmt_execute(cc.st);
+			if (result) {
+				rv.error = mysql_stmt_error(cc.st);
+				log_error(format, rv.error);
+				return rv;
+			}
+		}
+
+		if (!(procedure ? mysql_stmt_field_count(cc.st) != 0 : cc.expects_results)) {
 			/**
 			 * Query which does not expect results, e.g. UPDATE, INSERT
 			 */
-			result = mysql_stmt_execute(cc.st);
+			if (!procedure) {
+				result = mysql_stmt_execute(cc.st);
+			}
 			if (result) {
 				log_error(format, mysql_stmt_error(cc.st));
 				rv.error = mysql_stmt_error(cc.st);
@@ -632,18 +650,9 @@ namespace db {
 				}
 
 				result = mysql_stmt_bind_result(cc.st, (MYSQL_BIND*)&bindings);
-				if (result) {
-					rv.error = mysql_stmt_error(cc.st);
-					log_error(format, rv.error);
-					for (unsigned long i = 0; i < field_count; ++i) {
-						delete[] string_buffers[i];
-					}
-					mysql_free_result(a_res);
-					//sentry::end_span(qspan);
-					return rv;
+				if (result == 0 && !procedure) {
+					result = mysql_stmt_execute(cc.st);
 				}
-
-				result = mysql_stmt_execute(cc.st);
 				if (result == 0) {
 
 					/* Build resultset */
@@ -690,6 +699,26 @@ namespace db {
 				log_error(format, mysql_stmt_error(cc.st));
 				rv.error = mysql_stmt_error(cc.st);
 				//sentry::set_span_status(qspan, sentry::STATUS_INVALID_ARGUMENT);
+			}
+		}
+
+		/* Consume the remaining CALL results, including the final status packet. */
+		if (procedure) {
+			int next;
+			do {
+				if (mysql_stmt_free_result(cc.st) && rv.error.empty()) {
+					rv.error = mysql_stmt_error(cc.st);
+				}
+				next = mysql_stmt_next_result(cc.st);
+			} while (next == 0);
+			if (next > 0 && rv.error.empty()) {
+				rv.error = mysql_stmt_error(cc.st);
+			}
+			if (!rv.error.empty()) {
+				log_error(format, rv.error);
+				rv.rows.clear();
+				rv.affected_rows = 0;
+				rv.insert_id = 0;
 			}
 		}
 
