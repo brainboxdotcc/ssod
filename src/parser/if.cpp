@@ -314,7 +314,7 @@ class if_expression_parser {
 			co_return result;
 		}
 		if (name == "water") {
-			co_return (current_player.has_spell("water") && current_player.has_component_herb("water")) ||
+			co_return (current_player.has_spell("water") && (co_await current_player.has_component_herb("water"))) ||
 				  current_player.has_possession("water canister") ||
 				  current_player.has_possession("water cannister"); // intentional misspelling for legacy content
 		}

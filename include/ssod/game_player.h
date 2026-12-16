@@ -362,7 +362,7 @@ struct player {
 	dpp::task<void> set_flag(const std::string& flag, long paragraph = -1, const std::string& value = "1");
 
 	bool has_herb(std::string herb_name);
-	bool has_component_herb(const std::string& spell);
+	dpp::task<bool> has_component_herb(const std::string& spell);
 	bool has_spell(std::string spell_name);
 	bool has_possession(std::string name);
 	int count_item(const std::string& name);

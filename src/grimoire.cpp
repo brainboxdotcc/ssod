@@ -70,7 +70,7 @@ dpp::task<void> grimoire(const dpp::interaction_create_t& event, player p) {
 	for (const auto &inv: p.spells) {
 		auto rs = co_await db::co_query("SELECT * FROM passive_effect_types WHERE type = 'Spell' AND requirements = ? AND (SELECT COUNT(*) FROM passive_effect_status WHERE user_id = ? AND passive_effect_id = passive_effect_types.id) = 0", {inv.name, event.command.usr.id});
 		if (!rs.empty()) {
-			spell_info si = get_spell_info(inv.name);
+			spell_info si = co_await get_spell_info(inv.name);
 			std::string duration = pretty_duration(atoll(rs[0].at("duration")));
 			std::string cooldown = pretty_duration(atoll(rs[0].at("withdrawl")));
 			std::string sn = human_readable_spell_name(inv.name, event);

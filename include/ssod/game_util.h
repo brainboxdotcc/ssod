@@ -44,6 +44,6 @@ void premium_required(const dpp::interaction_create_t& event);
 dpp::task<sale_info> get_sale_info(const std::string& name);
 std::string human_readable_spell_name(const std::string& spell, const dpp::interaction_create_t& event);
 std::string human_readable_herb_name(const std::string& herb, const dpp::interaction_create_t& event);
-spell_info get_spell_info(const std::string& name);
+dpp::task<spell_info> get_spell_info(const std::string& name);
 dpp::task<void> trigger_effect(dpp::cluster& bot, const dpp::interaction_create_t& event, player& player, const std::string& type, const std::string& requirements);
 dpp::task<void> check_effects(dpp::cluster& bot);

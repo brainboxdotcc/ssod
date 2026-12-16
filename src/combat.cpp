@@ -277,9 +277,9 @@ dpp::task<void> end_abandoned_pvp() {
 	co_return;
 }
 
-long get_spell_rating(const std::string& name) {
-	spell_info si = get_spell_info(name);
-	return si.combat_rating;
+dpp::task<long> get_spell_rating(const std::string& name) {
+	spell_info si = co_await get_spell_info(name);
+	co_return si.combat_rating;
 }
 
 
@@ -310,8 +310,8 @@ dpp::task<dpp::message> get_pvp_round(const dpp::interaction_create_t& event) {
 				}
 			}
 			for (const auto & spell :  p.spells) {
-				long rating = get_spell_rating(spell.name);
-				if (rating && p.has_component_herb(spell.name)) {
+				long rating = co_await get_spell_rating(spell.name);
+				if (rating && (co_await p.has_component_herb(spell.name))) {
 					dpp::emoji e = sprite::hat02;
 					cb.add_component(dpp::component()
 						.set_type(dpp::cot_button)
@@ -991,8 +991,8 @@ dpp::task<void> continue_combat(const dpp::interaction_create_t& event, player p
 				}
 			}
 			for (const auto & spell :  p.spells) {
-				long rating = get_spell_rating(spell.name);
-				if (rating && p.has_component_herb(spell.name)) {
+				long rating = co_await get_spell_rating(spell.name);
+				if (rating && (co_await p.has_component_herb(spell.name))) {
 					dpp::emoji e = sprite::hat02;
 					cb.add_component(dpp::component()
 						.set_type(dpp::cot_button)

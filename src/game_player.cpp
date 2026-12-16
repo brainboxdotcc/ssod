@@ -494,9 +494,9 @@ bool player::drop_herb(const item& i) {
 	return false;
 }
 
-bool player::has_component_herb(const std::string& spell) {
-	spell_info si = get_spell_info(spell);
-	return si.component_herb.empty() || has_herb(si.component_herb);
+dpp::task<bool> player::has_component_herb(const std::string& spell) {
+	spell_info si = co_await get_spell_info(spell);
+	co_return si.component_herb.empty() || has_herb(si.component_herb);
 }
 
 
@@ -543,7 +543,7 @@ dpp::task<dpp::message> player::get_magic_selection_message(dpp::cluster& cluste
 
 	size_t spell_count = 0;
 	for (auto spell : all_spells) {
-		if (has_component_herb(spell.value)) {
+		if (co_await has_component_herb(spell.value)) {
 			spell_select_menu.add_select_option(spell.set_default(has_spell(spell.value)));
 			spell_count++;
 		}

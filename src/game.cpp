@@ -414,8 +414,8 @@ dpp::task<void> game_select(const dpp::select_click_t &event) {
 		if (parts.empty()) {
 			co_return;
 		}
-		spell_info si = get_spell_info(parts[0]);
-		if (p.has_spell(parts[0]) && p.has_component_herb(parts[0]) && p.mana >= si.mana_cost) {
+		spell_info si = co_await get_spell_info(parts[0]);
+		if (p.has_spell(parts[0]) && (co_await p.has_component_herb(parts[0])) && p.mana >= si.mana_cost) {
 			p.add_mana(-si.mana_cost);
 			auto effect = co_await db::co_query("SELECT * FROM passive_effect_types WHERE type = 'Spell' AND requirements = ?", {parts[0]});
 			if (!effect.empty()) {

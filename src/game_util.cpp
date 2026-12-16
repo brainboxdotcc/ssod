@@ -218,10 +218,10 @@ std::string human_readable_herb_name(const std::string& herb, const dpp::interac
 	return tr(dpp::uppercase(herb), event);
 }
 
-spell_info get_spell_info(const std::string& name) {
-	auto rs = db::query("SELECT * FROM spells WHERE name = ?", {name});
+dpp::task<spell_info> get_spell_info(const std::string& name) {
+	auto rs = co_await db::co_query("SELECT * FROM spells WHERE name = ?", {name});
 	if (rs.empty()) {
-		return {};
+		co_return spell_info{};
 	}
-	return { .name = rs[0].at("name"), .component_herb = rs[0].at("herb"), .combat_rating = rs[0].number("combat_rating"), .mana_cost = rs[0].number("mana_cost") };
+	co_return spell_info{ .name = rs[0].at("name"), .component_herb = rs[0].at("herb"), .combat_rating = rs[0].number("combat_rating"), .mana_cost = rs[0].number("mana_cost") };
 }
