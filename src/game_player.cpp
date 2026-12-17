@@ -26,7 +26,10 @@
 #include <ssod/aes.h>
 #include <ssod/achievement.h>
 #include <ssod/wildcard.h>
+#include <ssod/regex.h>
 #include <span>
+#include <algorithm>
+#include <iterator>
 
 using namespace i18n;
 
@@ -387,7 +390,7 @@ dpp::task<dpp::message> player::get_registration_message(dpp::cluster& cluster, 
 	co_return m;
 }
 
-bool player::has_herb(std::string herb_name) {
+bool player::has_herb(std::string herb_name) const {
 	herb_name = dpp::lowercase(herb_name);
 	for (const item& herb : herbs) {
 		if (dpp::lowercase(herb.name) == herb_name) {
@@ -397,7 +400,7 @@ bool player::has_herb(std::string herb_name) {
 	return false;
 }
 
-bool player::has_spell(std::string spell_name) {
+bool player::has_spell(std::string spell_name) const {
 	spell_name = dpp::lowercase(spell_name);
 	for (const item& spell : spells) {
 		if (dpp::lowercase(spell.name) == spell_name) {
@@ -407,7 +410,7 @@ bool player::has_spell(std::string spell_name) {
 	return false;
 }
 
-bool player::has_possession(std::string name) {
+bool player::has_possession(std::string name) const {
 	name = dpp::lowercase(name);
 	for (const stacked_item& inv : possessions) {
 		if (dpp::lowercase(inv.name) == name) {
@@ -417,7 +420,7 @@ bool player::has_possession(std::string name) {
 	return false;
 }
 
-int player::count_item(const std::string& name) {
+int player::count_item(const std::string& name) const {
 	size_t n{};
 	if (has_possession(name)) {
 		for (const auto& item : possessions) {
@@ -494,7 +497,7 @@ bool player::drop_herb(const item& i) {
 	return false;
 }
 
-dpp::task<bool> player::has_component_herb(const std::string& spell) {
+dpp::task<bool> player::has_component_herb(const std::string& spell) const {
 	spell_info si = co_await get_spell_info(spell);
 	co_return si.component_herb.empty() || has_herb(si.component_herb);
 }
@@ -816,18 +819,23 @@ long player::get_reg(uint8_t index) const {
 }
 
 dpp::task<void> player::drop_everything() {
-	/* Drop everything to floor */
-	for (const auto& i : possessions) {
-		/* We don't drop quest items */
-		sale_info value = co_await get_sale_info(i.name);
-		if (!value.quest_item && dpp::lowercase(i.name) != "scroll") {
-			for (long qty = 0; qty < i.qty; ++qty) {
-				/* BUG: g++14.1 ICE: Can't pass members of `this` to an initialiser list within a coroutine */
-				int32_t p = paragraph;
-				co_await db::co_query("INSERT INTO game_dropped_items (location_id, item_desc, item_flags) VALUES(?,?,?)", {p, i.name, i.flags});
-			}
+	std::vector<std::string> names;
+	names.reserve(possessions.size());
+	std::ranges::transform(possessions, std::back_inserter(names), &stacked_item::name);
+
+	const auto values = co_await get_sale_info(names);
+	json drops = json::array();
+	for (size_t n = 0; n < possessions.size(); ++n) {
+		const auto& i = possessions[n];
+		if (!values[n].quest_item && dpp::lowercase(i.name) != "scroll" && i.qty > 0) {
+			drops.push_back({ {"name", i.name}, {"flags", i.flags}, {"qty", i.qty} });
 		}
 	}
+
+	if (!drops.empty()) {
+		co_await db::call_procedure("ssod_drop_everything", {paragraph, drops.dump()});
+	}
+
 	possessions.clear();
 	inv_change = true;
 }
@@ -876,18 +884,25 @@ dpp::task<bool> player::save_internal(dpp::snowflake user_id, bool put_backup, c
 
 	json inventory = inv_change ? serialise_inventory(*this) : json(nullptr);
 	last_use = time(nullptr);
-	json crumbs = json::array();
-	for (long p : breadcrumb_trail) {
-		crumbs.push_back(p);
-	}
+	json crumbs = breadcrumb_trail;
 	const bool save_inventory = inv_change;
-	db::paramlist parameters{user_id, name, race, profession, stamina, skill, luck, sneak, speed, silver, gold, rations, experience, notoriety, days, scrolls, paragraph, armour.name, weapon.name, armour.rating, weapon.rating, last_use, last_strike, pinned, muted, mana, mana_tick, gender, crumbs.dump(), last_resurrect, put_backup, inventory.dump()};
-	std::string query = "CALL ssod_save_player(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+	db::paramlist parameters{
+		user_id, name, race, profession, stamina, skill, luck,
+		sneak, speed, silver, gold, rations, experience, notoriety,
+		days, scrolls, paragraph, armour.name, weapon.name,
+		armour.rating, weapon.rating, last_use, last_strike,
+		pinned, muted, mana, mana_tick, gender, crumbs.dump(),
+		last_resurrect, put_backup, inventory.dump()
+	};
+
+	std::string procedure = "ssod_save_player";
 	if (!transfer.is_null()) {
-		query = "CALL ssod_save_player_transfer(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		procedure = "ssod_save_player_transfer";
 		parameters.emplace_back(transfer.dump());
 	}
-	const auto result = co_await db::co_query(query, parameters);
+
+	const auto result = co_await db::call_procedure(procedure, parameters);
+
 	if (!result.error.empty()) {
 		co_return false;
 	}
@@ -896,40 +911,6 @@ dpp::task<bool> player::save_internal(dpp::snowflake user_id, bool put_backup, c
 	}
 
 	co_return true;
-}
-
-dpp::task<void> player::insert_owned_list(dpp::snowflake user_id, const std::vector<item>& items) {
-	db::paramlist p;
-	std::string query{"INSERT INTO game_owned_items (user_id, item_desc, item_flags, qty) VALUES"};
-	for (const item& item : items) {
-		if (item.name != "[none]") {
-			db::paramlist new_item{user_id, item.name, item.flags, 1};
-			p.insert(std::end(p), std::begin(new_item), std::end(new_item));
-			query += "(?,?,?,?),";
-		}
-	}
-	co_await run_inventory_insert_query(query, p);
-}
-
-dpp::task<void> player::insert_owned_list(dpp::snowflake user_id, const std::vector<stacked_item>& items) {
-	db::paramlist p;
-	std::string query{"INSERT INTO game_owned_items (user_id, item_desc, item_flags, qty) VALUES"};
-	for (const stacked_item& item : items) {
-		if (item.name != "[none]") {
-			db::paramlist new_item{user_id, item.name, item.flags, item.qty};
-			p.insert(std::end(p), std::begin(new_item), std::end(new_item));
-			query += "(?,?,?,?),";
-		}
-	}
-	co_await run_inventory_insert_query(query, p);
-}
-
-dpp::task<void> player::run_inventory_insert_query(std::string &query, const db::paramlist &p) {
-	if (p.empty()) {
-		co_return;
-	}
-	query.pop_back();
-	co_await db::co_query(query, p);
 }
 
 dpp::task<void> player::add_flag(const std::string flag, long p) {
@@ -960,42 +941,32 @@ void player::strike() {
 void player::reset_to_spawn_point() {
 	switch (race) {
 		case race_human:
-			paragraph = 1306;
-		break;
+		case race_barbarian:
 		case race_orc:
+			// Wizards Keep
 			paragraph = 1306;
 		break;
 		case race_lesser_orc:
-			paragraph = 1325;
-		break;
+		case race_dark_elf:
 		case race_elf:
+			// Floodplain Village
 			paragraph = 1325;
 		break;
-		default:
 		case race_dwarf:
+		case race_goblin:
+		default:
+			// Port Obligan
 			paragraph = 1332;
 		break;
 	}
 }
 
 bool player::convert_rations(const item& i) {
-	std::string possession_name{dpp::lowercase(i.name)};
-	if (possession_name.find("12 ration") != std::string::npos) {
-		add_rations(12);
+	auto parts = dpp::utility::tokenize(dpp::lowercase(i.name), " ");
+	if (parts.size() == 2 && parts[1] == "rations") {
+		add_rations(atol(parts[0]));
 		return true;
-	} else if (possession_name.find("5 ration") != std::string::npos) {
-		add_rations(5);
-		return true;
-	} else if (possession_name.find("4 ration") != std::string::npos) {
-		add_rations(4);
-		return true;
-	} else if (possession_name.find("3 ration") != std::string::npos) {
-		add_rations(3);
-		return true;
-	} else if (possession_name.find("2 ration") != std::string::npos) {
-		add_rations(2);
-		return true;
-	} else if (possession_name.find("ration") != std::string::npos) {
+	} else if (parts.size() == 1 && parts[0] == "ration") {
 		add_rations(1);
 		return true;
 	}
@@ -1043,8 +1014,7 @@ void player::add_skill(long modifier) {
 	skill = std::min(skill, max_skill());
 }
 
-bool player::test_luck()
-{
+bool player::test_luck() {
 	bool result = (dice() + dice() <= luck);
 	luck = std::max((long)0, luck - 1);
 	return result;

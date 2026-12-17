@@ -42,6 +42,7 @@ dpp::task<std::string> describe_item(const std::string& modifier_flags, const st
 dpp::component help_button(const dpp::interaction_create_t& event);
 void premium_required(const dpp::interaction_create_t& event);
 dpp::task<sale_info> get_sale_info(const std::string& name);
+dpp::task<std::vector<sale_info>> get_sale_info(const std::vector<std::string>& names);
 std::string human_readable_spell_name(const std::string& spell, const dpp::interaction_create_t& event);
 std::string human_readable_herb_name(const std::string& herb, const dpp::interaction_create_t& event);
 dpp::task<spell_info> get_spell_info(const std::string& name);

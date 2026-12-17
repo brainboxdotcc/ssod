@@ -39,39 +39,59 @@ dpp::component help_button(const dpp::interaction_create_t& event) {
 }
 
 dpp::task<sale_info> get_sale_info(const std::string& name) {
-	auto res = co_await db::co_query("SELECT * FROM game_item_descs WHERE name = ?", {name});
-	long value{0};
-	bool sellable{false}, qi{false};
-	std::string flags;
-	if (res.empty()) {
-		auto book = co_await db::co_query("SELECT * FROM books WHERE title = ?", {name});
-		auto food = co_await db::co_query("SELECT * FROM food WHERE name = ?", {name});
-		if (!book.empty()) {
-			value = 0;
-			sellable = false;
-			qi = false;
-		} else if (!food.empty()) {
-			value = atol(food[0].at("value"));
-			sellable = true;
-		} else {
-			auto ingredient = co_await db::co_query("SELECT * FROM ingredients WHERE ingredient_name = ?", {name});
-			if (!ingredient.empty()) {
-				value = 1;
-				sellable = true;
-			}
-		}
-	} else {
-		value = res[0].number("value");
-		sellable = res[0].boolean("sellable");
-		flags = res[0].at("flags");
-		qi = res[0].boolean("quest_item");
+	std::vector<std::string> names{name};
+	auto results = co_await get_sale_info(names);
+	co_return results.empty() ? sale_info{} : results.front();
+}
+
+dpp::task<std::vector<sale_info>> get_sale_info(const std::vector<std::string>& names) {
+	if (names.empty()) {
+		co_return std::vector<sale_info>{};
 	}
-	co_return sale_info{
-		.flags = flags,
-		.value = value,
-		.sellable = sellable,
-		.quest_item = qi,
-	};
+
+	auto res = co_await db::co_query(
+		"SELECT "
+		"CASE "
+			"WHEN d.name IS NOT NULL THEN d.value "
+			"WHEN b.title IS NOT NULL THEN 0 "
+			"WHEN f.name IS NOT NULL THEN f.value "
+			"WHEN i.ingredient_name IS NOT NULL THEN 1 "
+			"ELSE 0 "
+		"END AS value, "
+		"CASE "
+			"WHEN d.name IS NOT NULL THEN d.sellable "
+			"WHEN b.title IS NOT NULL THEN 0 "
+			"WHEN f.name IS NOT NULL THEN 1 "
+			"WHEN i.ingredient_name IS NOT NULL THEN 1 "
+			"ELSE 0 "
+		"END AS sellable, "
+		"COALESCE(d.quest_item, 0) AS quest_item, "
+		"COALESCE(d.flags, '') AS flags "
+		"FROM JSON_TABLE(?, '$[*]' COLUMNS ("
+			"position FOR ORDINALITY, "
+			"item_name TEXT PATH '$'"
+		")) AS items "
+		"LEFT JOIN game_item_descs d ON d.name = items.item_name "
+		"LEFT JOIN books b ON b.title = items.item_name "
+		"LEFT JOIN food f ON f.name = items.item_name "
+		"LEFT JOIN ingredients i ON i.ingredient_name = items.item_name "
+		"ORDER BY items.position",
+		{json(names).dump()}
+	);
+
+	std::vector<sale_info> results;
+	results.reserve(res.size());
+
+	for (const auto& row : res) {
+		results.push_back({
+			.flags = row.at("flags"),
+			.value = row.number("value"),
+			.sellable = row.boolean("sellable"),
+			.quest_item = row.boolean("quest_item"),
+		});
+	}
+
+	co_return results;
 }
 
 std::string ellipsis(const std::string& in, size_t max_len) {

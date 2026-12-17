@@ -304,22 +304,19 @@ namespace db {
 	size_t query_count();
 
 	/**
-	 * @brief Start an SQL transaction.
-	 * SQL transactions are atomic in nature, ALL other queries will be forced
-	 * to wait. The transaction will be inserted into the queue to run as one atomic
-	 * operation, meaning that db::co_query cannot disrupt it or insert queries in
-	 * the middle of it, and db::query function calls that are not within the closure
-	 * will be forced to wait.
-	 *
-	 * @param closure The transactional code to execute.
-	 *
-	 * @note The closure should only ever execute queries using db::query(),
-	 * it should NOT use async queries/co_query() as these cannot be executed
-	 * atomically.
-	 * Returning false from the closure, or throwing any exception at all
-	 * will roll back the transaction, else it will be committed when the
-	 * closure ends.
+	 * @brief Generate a comma-separated list of SQL parameter placeholders.
+	 * @param parameters Parameter list to generate placeholders for
+	 * @return SQL placeholder list matching the number of parameters
 	 */
-	void transaction(std::function<bool()> closure);
+	std::string placeholders(const paramlist& parameters);
+
+	/**
+	 * @brief Asynchronously execute a stored procedure.
+	 * @param procedure Stored procedure name
+	 * @param parameters Parameters to pass to the stored procedure
+	 * @return Result of the stored procedure execution
+	 * @throws std::invalid_argument If the procedure name is invalid
+	 */
+	dpp::task<resultset> call_procedure(std::string procedure, paramlist parameters);
 
 };
