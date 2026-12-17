@@ -101,49 +101,80 @@ std::string ellipsis(const std::string& in, size_t max_len) {
 	return in;
 }
 
-dpp::task<std::string> describe_item(const std::string& modifier_flags, const std::string& name, const dpp::interaction_create_t& event, bool ansi, size_t max_desc_len) {
-	auto res = co_await db::co_query("SELECT idesc FROM game_item_descs WHERE name = ?", {name});
-	auto i = tr(item{ .name = name, .flags = modifier_flags }, res.size() ? res[0].at("idesc") : name, event);
+static std::string format_item_description(const std::string& modifier_flags, const std::string& name, const db::row& row, const dpp::interaction_create_t& event, bool ansi, size_t max_desc_len) {
+	auto i = tr(item{ .name = name, .flags = modifier_flags }, row.boolean("has_desc") ? row.at("idesc") : name, event);
 	std::string rv{ellipsis(i.description, max_desc_len)};
 
 	if (modifier_flags.substr(0, 3) == "ST+") {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("STAMINA", event) + "\033[0m \033[2;34m+{}\033[0m: {}" :  tr("STAMINA", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("STAMINA", event) + "\033[0m \033[2;34m+{}\033[0m: {}" :  tr("STAMINA", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
 	} else if (modifier_flags.substr(0, 3) == "SK+") {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("SKILL", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("SKILL", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("SKILL", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("SKILL", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
 	} else if (modifier_flags.substr(0, 3) == "LK+") {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("LUCK", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("LUCK", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("LUCK", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("LUCK", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
 	} else if (modifier_flags.substr(0, 3) == "MA+") {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("MANA", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("MANA", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("MANA", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("MANA", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
 	} else if (modifier_flags.substr(0, 3) == "SN+") {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("SNEAK", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("SNEAK", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("SNEAK", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("SNEAK", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
 	} else if (modifier_flags.substr(0, 2) == "W+") {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("WEAPON", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("WEAPON", event) + " **+{}**: {}"), modifier_flags.substr(2), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("WEAPON", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("WEAPON", event) + " **+{}**: {}"), modifier_flags.substr(2), rv);
 	} else if (modifier_flags.substr(0, 2) == "A+") {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("ARMOUR", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("ARMOUR", event) + " **+{}**: {}"), modifier_flags.substr(2), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("ARMOUR", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("ARMOUR", event) + " **+{}**: {}"), modifier_flags.substr(2), rv);
 	} else if (!modifier_flags.empty() && modifier_flags[0] == 'W') {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("WEAPON", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("WEAPON", event) + " **{}**: {}"),modifier_flags.substr(1), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("WEAPON", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("WEAPON", event) + " **{}**: {}"),modifier_flags.substr(1), rv);
 	} else if (!modifier_flags.empty() && modifier_flags[0] == 'A') {
-		co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("ARMOUR", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("ARMOUR", event) + " **{}**: {}"),modifier_flags.substr(1), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("ARMOUR", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("ARMOUR", event) + " **{}**: {}"),modifier_flags.substr(1), rv);
 	} else {
-		auto effect = co_await db::co_query("SELECT * FROM passive_effect_types WHERE type = 'Consumable' AND requirements = ?", {name});
-		if (!effect.empty()) {
-			co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("CONSUMABLE", event) + "\033[0m: {}" : tr("CONSUMABLE", event) + ": {}"), rv);
+		if (row.boolean("consumable")) {
+			return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("CONSUMABLE", event) + "\033[0m: {}" : tr("CONSUMABLE", event) + ": {}"), rv);
 		}
-		auto food = co_await db::co_query("SELECT * FROM food WHERE name = ?", {name});
-		if (!food.empty()) {
-			i = tr(item{ .name = food[0].at("name"), .flags = "" }, food[0].at("description"), event);
-			co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("FOOD", event) + "\033[0m: {}" : tr("FOOD", event) + ": {}"), ellipsis(i.description, max_desc_len));
+		if (row.boolean("has_food")) {
+			i = tr(item{ .name = row.at("food_name"), .flags = "" }, row.at("food_description"), event);
+			return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("FOOD", event) + "\033[0m: {}" : tr("FOOD", event) + ": {}"), ellipsis(i.description, max_desc_len));
 		}
-		auto ingredient = co_await db::co_query("SELECT * FROM ingredients WHERE ingredient_name = ?", {name});
-		if (!ingredient.empty()) {
-			co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("INGREDIENT", event) + "\033[0m: {}" : tr("INGREDIENT", event) + ": {}"), tr("COOK_ME", event));
+		if (row.boolean("ingredient")) {
+			return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("INGREDIENT", event) + "\033[0m: {}" : tr("INGREDIENT", event) + ": {}"), tr("COOK_ME", event));
 		}
-		auto book = co_await db::co_query("SELECT * FROM books WHERE id = ?", {modifier_flags.substr(1, modifier_flags.length() - 1)});
-		if (!book.empty()) {
-			co_return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("BOOK", event) + "\033[0m: {}" : tr("BOOK", event) + ": {}"), tr("AUTHOR", event, book.at(0).at("author")));
+		if (row.boolean("has_book")) {
+			return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("BOOK", event) + "\033[0m: {}" : tr("BOOK", event) + ": {}"), tr("AUTHOR", event, row.at("author")));
 		}
 	}
-	co_return rv;
+	return rv;
+}
+
+dpp::task<std::string> describe_item(const std::string& modifier_flags, const std::string& name, const dpp::interaction_create_t& event, bool ansi, size_t max_desc_len) {
+	std::vector<stacked_item> items{{.name = name, .flags = modifier_flags}};
+	auto results = co_await describe_item(items, event, ansi, max_desc_len);
+	co_return results.front();
+}
+
+dpp::task<std::vector<std::string>> describe_item(const std::vector<stacked_item>& items, const dpp::interaction_create_t& event, bool ansi, size_t max_desc_len) {
+	if (items.empty()) {
+		co_return std::vector<std::string>{};
+	}
+	json input = json::array();
+	for (const auto& i : items) {
+		input.push_back({{"name", i.name}, {"flags", i.flags}});
+	}
+	/* Limit each lookup to one row, as the singular lookup used only its first result. */
+	auto res = co_await db::co_query(
+		"SELECT d.name IS NOT NULL AS has_desc, d.idesc, "
+		"EXISTS(SELECT 1 FROM passive_effect_types WHERE type = 'Consumable' AND requirements = items.item_name) AS consumable, "
+		"f.name IS NOT NULL AS has_food, f.name AS food_name, f.description AS food_description, "
+		"EXISTS(SELECT 1 FROM ingredients WHERE ingredient_name = items.item_name) AS ingredient, "
+		"b.id IS NOT NULL AS has_book, b.author "
+		"FROM JSON_TABLE(?, '$[*]' COLUMNS (position FOR ORDINALITY, item_name TEXT PATH '$.name', item_flags TEXT PATH '$.flags')) AS items "
+		"LEFT JOIN LATERAL (SELECT name, idesc FROM game_item_descs WHERE name = items.item_name LIMIT 1) d ON TRUE "
+		"LEFT JOIN LATERAL (SELECT name, description FROM food WHERE name = items.item_name LIMIT 1) f ON TRUE "
+		"LEFT JOIN LATERAL (SELECT id, author FROM books WHERE id = SUBSTRING(items.item_flags, 2) LIMIT 1) b ON TRUE "
+		"ORDER BY items.position",
+		{input.dump()}
+	);
+	std::vector<std::string> results;
+	results.reserve(items.size());
+	for (size_t n = 0; n < items.size(); ++n) {
+		results.push_back(format_item_description(items[n].flags, items[n].name, res[n], event, ansi, max_desc_len));
+	}
+	co_return results;
 }
 
 void premium_required(const dpp::interaction_create_t& event) {

@@ -1281,45 +1281,72 @@ dpp::task<void> game_nav(const dpp::button_click_t& event) {
 }
 
 dpp::task<dpp::emoji> get_emoji(const std::string& name, const std::string& flags) {
-	dpp::emoji emoji = sprite::backpack;
-	auto food = co_await db::co_query("SELECT * FROM food WHERE name = ?", {name});
-	if (!food.empty()) {
-		co_return sprite::cheese;
+	std::vector<stacked_item> items{{.name = name, .flags = flags}};
+	auto results = co_await get_emoji(items);
+	co_return results.front();
+}
+
+dpp::task<std::vector<dpp::emoji>> get_emoji(const std::vector<stacked_item>& items) {
+	if (items.empty()) {
+		co_return std::vector<dpp::emoji>{};
 	}
-	auto ingredient = co_await db::co_query("SELECT * FROM ingredients WHERE ingredient_name = ?", {name});
-	if (!ingredient.empty()) {
-		co_return sprite::rawmeat;
+	json names = json::array();
+	for (const auto& i : items) {
+		names.push_back(i.name);
 	}
-	if (flags.length() && flags[0] == 'W') {
-		if (dpp::lowercase(name).find("bow") != std::string::npos) {
-			emoji = sprite::bow02;
-		} else {
-			emoji = sprite::sword008;
+	auto res = co_await db::co_query(
+		"SELECT EXISTS(SELECT 1 FROM food WHERE name = items.item_name) AS food, "
+		"EXISTS(SELECT 1 FROM ingredients WHERE ingredient_name = items.item_name) AS ingredient "
+		"FROM JSON_TABLE(?, '$[*]' COLUMNS (position FOR ORDINALITY, item_name TEXT PATH '$')) AS items "
+		"ORDER BY items.position",
+		{names.dump()}
+	);
+	std::vector<dpp::emoji> results;
+	results.reserve(items.size());
+	for (size_t n = 0; n < items.size(); ++n) {
+		const auto& name = items[n].name;
+		const auto& flags = items[n].flags;
+		dpp::emoji emoji = sprite::backpack;
+		if (res[n].boolean("food")) {
+			results.push_back(sprite::cheese);
+			continue;
 		}
-	} else if (flags.length() && flags[0] == 'B') {
-		emoji = sprite::book;
-	} else if (name.find("rrow") != std::string::npos) {
-		emoji = sprite::bow08;
-	} else if (name.find("scroll") != std::string::npos) {
-		emoji = sprite::scroll02;
-	} else if (name.find("key") != std::string::npos) {
-		emoji = sprite::key01;
-	} else if (name.find("ration") != std::string::npos) {
-		emoji = sprite::cheese;
-	} else if (name.find("food") != std::string::npos) {
-		emoji = sprite::bread;
-	} else if (flags.length() && flags[0] == 'A') {
-		emoji = sprite::armor04;
-	} else if (flags.substr(0, 3) == "ST+") {
-		emoji = sprite::red03;
-	} else if (flags.substr(0, 3) == "SK+") {
-		emoji = sprite::green03;
-	} else if (flags.substr(0, 3) == "LK+") {
-		emoji = sprite::blue03;
-	} else if (name.find("potion") != std::string::npos) {
-		emoji = sprite::orange03;
+		if (res[n].boolean("ingredient")) {
+			results.push_back(sprite::rawmeat);
+			continue;
+		}
+		if (flags.length() && flags[0] == 'W') {
+			if (dpp::lowercase(name).find("bow") != std::string::npos) {
+				emoji = sprite::bow02;
+			} else {
+				emoji = sprite::sword008;
+			}
+		} else if (flags.length() && flags[0] == 'B') {
+			emoji = sprite::book;
+		} else if (name.find("rrow") != std::string::npos) {
+			emoji = sprite::bow08;
+		} else if (name.find("scroll") != std::string::npos) {
+			emoji = sprite::scroll02;
+		} else if (name.find("key") != std::string::npos) {
+			emoji = sprite::key01;
+		} else if (name.find("ration") != std::string::npos) {
+			emoji = sprite::cheese;
+		} else if (name.find("food") != std::string::npos) {
+			emoji = sprite::bread;
+		} else if (flags.length() && flags[0] == 'A') {
+			emoji = sprite::armor04;
+		} else if (flags.substr(0, 3) == "ST+") {
+			emoji = sprite::red03;
+		} else if (flags.substr(0, 3) == "SK+") {
+			emoji = sprite::green03;
+		} else if (flags.substr(0, 3) == "LK+") {
+			emoji = sprite::blue03;
+		} else if (name.find("potion") != std::string::npos) {
+			emoji = sprite::orange03;
+		}
+		results.push_back(emoji);
 	}
-	co_return emoji;
+	co_return results;
 }
 
 dpp::task<void> bank(const dpp::interaction_create_t& event, player p) {
@@ -1369,7 +1396,9 @@ dpp::task<void> bank(const dpp::interaction_create_t& event, player p) {
 		.set_id(security::encrypt("deposit"));
 	size_t index{0};
 	std::set<std::string> ds;
-	for (const auto& inv : p.possessions) {
+	const auto deposit_emojis = co_await get_emoji(p.possessions);
+	for (size_t n = 0; n < p.possessions.size(); ++n) {
+		const auto& inv = p.possessions[n];
 		sale_info si = co_await get_sale_info(inv.name);
 		auto i = tr(inv, "", event);
 		if (si.quest_item || dpp::lowercase(inv.name) == "scroll") {
@@ -1377,7 +1406,7 @@ dpp::task<void> bank(const dpp::interaction_create_t& event, player p) {
 			continue;
 		}
 		if (ds.find(inv.name) == ds.end()) {
-			dpp::emoji e = co_await get_emoji(inv.name, inv.flags);
+			const auto& e = deposit_emojis[n];
 			if (deposit_menu.options.size() < 25) {
 				deposit_menu.add_select_option(
 					dpp::select_option(i.name, inv.name + ";" + inv.flags)
@@ -1394,9 +1423,15 @@ dpp::task<void> bank(const dpp::interaction_create_t& event, player p) {
 		.set_placeholder(tr("WITHDRAW_ITEM", event))
 		.set_id(security::encrypt("withdraw"));
 	std::set<std::string> dup_set;
+	std::vector<stacked_item> withdrawal_items;
 	for (const auto& bank_item : bank_items) {
+		withdrawal_items.push_back({.name = bank_item.at("item_desc"), .flags = bank_item.at("item_flags")});
+	}
+	const auto withdrawal_emojis = co_await get_emoji(withdrawal_items);
+	for (size_t n = 0; n < bank_items.size(); ++n) {
+		const auto& bank_item = bank_items[n];
 		if (dup_set.find(bank_item.at("item_desc")) == dup_set.end()) {
-			dpp::emoji e = co_await get_emoji(bank_item.at("item_desc"), bank_item.at("item_flags"));
+			const auto& e = withdrawal_emojis[n];
 			auto i = tr(item{ .name = bank_item.at("item_desc"), .flags = bank_item.at("item_flags") }, "", event);
 			if (withdraw_menu.options.size() < 25) {
 				withdraw_menu.add_select_option(
@@ -1685,22 +1720,31 @@ dpp::task<void> continue_game(const dpp::interaction_create_t& event, player p, 
 			.set_placeholder(tr("SELL_ITEM", event))
 			.set_id(security::encrypt("sell"));
 		std::set<std::string> ds;
+		std::vector<stacked_item> sale_items;
+		std::vector<long> sale_values;
 		for (const auto& inv : p.possessions) {
 			sale_info s = co_await get_sale_info(inv.name);
 			if (!s.sellable || s.quest_item || dpp::lowercase(inv.name) == "scroll") {
 				continue;
 			}
-			if (ds.find(inv.name) == ds.end()) {
-				dpp::emoji e = co_await get_emoji(inv.name, inv.flags);
-				if (sell_menu.options.size() < 25) {
-					auto i = tr(inv, "", event);
-					sell_menu.add_select_option(
-						dpp::select_option(i.name, inv.name + ";" + inv.flags, tr("VALUE", event) + " " + std::to_string(s.value) + " - " + (co_await describe_item(inv.flags, inv.name, event)).substr(0, 80))
-							.set_emoji(e.name, e.id)
-					);
-					ds.insert(inv.name);
+			if (ds.insert(inv.name).second) {
+				sale_items.push_back(inv);
+				sale_values.push_back(s.value);
+				if (sale_items.size() == 25) {
+					break;
 				}
 			}
+		}
+		const auto emojis = co_await get_emoji(sale_items);
+		const auto descriptions = co_await describe_item(sale_items, event);
+		for (size_t n = 0; n < sale_items.size(); ++n) {
+			const auto& inv = sale_items[n];
+			const auto& e = emojis[n];
+			auto i = tr(inv, "", event);
+			sell_menu.add_select_option(
+				dpp::select_option(i.name, inv.name + ";" + inv.flags, tr("VALUE", event) + " " + std::to_string(sale_values[n]) + " - " + descriptions[n].substr(0, 80))
+					.set_emoji(e.name, e.id)
+			);
 		}
 
 		if (!sell_menu.options.empty()) {

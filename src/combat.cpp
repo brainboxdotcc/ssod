@@ -297,17 +297,23 @@ dpp::task<dpp::message> get_pvp_round(const dpp::interaction_create_t& event) {
 		if (p.stamina > 0) {
 			output << tr("YOUR_TURN", event) << " " << dpp::utility::timestamp(time(nullptr) + combat_timeout, dpp::utility::tf_relative_time) << "!";
 			size_t index = 0;
-			for (const auto & inv :  p.possessions) {
+			std::vector<stacked_item> weapons;
+			for (const auto& inv : p.possessions) {
 				if (inv.flags.length() >= 2 && inv.flags[0] == 'W' && isdigit(inv.flags[1])) {
-					dpp::emoji e = co_await get_emoji(inv.name, inv.flags);
-					cb.add_component(dpp::component()
-						.set_type(dpp::cot_button)
-						.set_id(security::encrypt("pvp_attack;" + inv.name + ";" + inv.flags.substr(1, inv.flags.length() - 1) + ";" + std::to_string(++index)))
-						.set_label(tr("ATTACK_USING", event, inv.name))
-						.set_style(dpp::cos_secondary)
-						.set_emoji(e.name, e.id)
-					);
+					weapons.push_back(inv);
 				}
+			}
+			const auto emojis = co_await get_emoji(weapons);
+			for (size_t n = 0; n < weapons.size(); ++n) {
+				const auto& inv = weapons[n];
+				const auto& e = emojis[n];
+				cb.add_component(dpp::component()
+					.set_type(dpp::cot_button)
+					.set_id(security::encrypt("pvp_attack;" + inv.name + ";" + inv.flags.substr(1, inv.flags.length() - 1) + ";" + std::to_string(++index)))
+					.set_label(tr("ATTACK_USING", event, inv.name))
+					.set_style(dpp::cos_secondary)
+					.set_emoji(e.name, e.id)
+				);
 			}
 			for (const auto & spell :  p.spells) {
 				long rating = co_await get_spell_rating(spell.name);
@@ -978,17 +984,23 @@ dpp::task<void> continue_combat(const dpp::interaction_create_t& event, player p
 
 
 			size_t index = 0;
-			for (const auto & inv :  p.possessions) {
+			std::vector<stacked_item> weapons;
+			for (const auto& inv : p.possessions) {
 				if (inv.flags.length() >= 2 && inv.flags[0] == 'W' && isdigit(inv.flags[1])) {
-					dpp::emoji e = co_await get_emoji(inv.name, inv.flags);
-					cb.add_component(dpp::component()
-						.set_type(dpp::cot_button)
-						.set_id(security::encrypt("attack;" + inv.name + ";" + inv.flags.substr(1, inv.flags.length() - 1) + ";" + std::to_string(++index)))
-						.set_label(tr("ATTACK_USING", event, inv.name))
-						.set_style(dpp::cos_secondary)
-						.set_emoji(e.name, e.id)
-					);
+					weapons.push_back(inv);
 				}
+			}
+			const auto emojis = co_await get_emoji(weapons);
+			for (size_t n = 0; n < weapons.size(); ++n) {
+				const auto& inv = weapons[n];
+				const auto& e = emojis[n];
+				cb.add_component(dpp::component()
+					.set_type(dpp::cot_button)
+					.set_id(security::encrypt("attack;" + inv.name + ";" + inv.flags.substr(1, inv.flags.length() - 1) + ";" + std::to_string(++index)))
+					.set_label(tr("ATTACK_USING", event, inv.name))
+					.set_style(dpp::cos_secondary)
+					.set_emoji(e.name, e.id)
+				);
 			}
 			for (const auto & spell :  p.spells) {
 				long rating = co_await get_spell_rating(spell.name);

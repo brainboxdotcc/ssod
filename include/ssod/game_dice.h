@@ -1,5 +1,5 @@
 /************************************************************************************
- * 
+ *
  * The Seven Spells Of Destruction
  *
  * Copyright 1993,2001,2023 Craig Edwards <brain@ssod.org>
@@ -20,36 +20,44 @@
 #pragma once
 
 /**
- * @brief Uniform distribution between first and last inclusive
+ * @brief Uniform distribution between first and last inclusive.
  *
- * These randomness functions are cryptographically secure, and
- * use industry standard randomness algorithms. There is no srand()
- * here, this is pretty much as good as you'd find in a casino
- * inside a blackjack machine. I take my randomness seriously.
- * 
- * @param first lowest number
- * @param last highest number
- * @return int random between first and last
+ * Uses OpenSSL's cryptographically secure random number generator
+ * with rejection sampling to eliminate modulo bias.
+ *
+ * There is no srand() here, this is pretty much as good as you'd
+ * find in a casino inside a blackjack machine.
+ * I take my randomness seriously.
+ *
+ * If random number generation fails, a critical error is logged
+ * and the lowest permitted value is returned.
+ *
+ * @param first Lowest permitted number.
+ * @param last Highest permitted number.
+ * @return Random integer between first and last inclusive.
  */
 int d_random(int first, int last);
 
 /**
- * @brief Uniform distribution D6
- * 
- * @return int between 1 and 6 inclusive
+ * @brief Roll a single six-sided die (D6).
+ *
+ * @return Uniformly distributed integer between 1 and 6 inclusive.
  */
 int dice();
 
 /**
- * @brief Uniform distribution D12
- * 
- * @return int between 1 and 12 inclusive
+ * @brief Roll a single twelve-sided die (D12).
+ *
+ * @return Uniformly distributed integer between 1 and 12 inclusive.
  */
 int d12();
 
 /**
- * @brief Uniform distribution 2D6
- * 
- * @return int between 2 and 12 inclusive
+ * @brief Roll two independent six-sided dice (2D6).
+ *
+ * Unlike a single die, the combined result follows a triangular
+ * probability distribution, with seven being the most likely outcome.
+ *
+ * @return Sum of both dice, between 2 and 12 inclusive.
  */
 int twodice();

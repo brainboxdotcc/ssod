@@ -154,16 +154,27 @@ dpp::task<void> inventory(const dpp::interaction_create_t& event, player p) {
 		.set_id(security::encrypt("equip_item"));
 
 	std::set<std::string> dup;
-	for (const auto& inv : possessions) {
-		sale_info value = co_await get_sale_info(inv.name);
-		dpp::emoji e = co_await get_emoji(inv.name, inv.flags);
-		auto effect = co_await db::co_query("SELECT * FROM passive_effect_types WHERE type = 'Consumable' AND requirements = ?", {inv.name});
-		auto food = co_await db::co_query("SELECT * FROM food WHERE name = ?", {inv.name});
+	std::vector<std::string> names;
+	names.reserve(possessions.size());
+	std::ranges::transform(possessions, std::back_inserter(names), &stacked_item::name);
+	const auto values = co_await get_sale_info(names);
+	const auto emojis = co_await get_emoji(possessions);
+	const auto usable = co_await db::co_query(
+		"SELECT EXISTS(SELECT 1 FROM passive_effect_types WHERE type = 'Consumable' AND requirements = items.item_name) AS consumable, "
+		"EXISTS(SELECT 1 FROM food WHERE name = items.item_name) AS food "
+		"FROM JSON_TABLE(?, '$[*]' COLUMNS (position FOR ORDINALITY, item_name TEXT PATH '$')) AS items "
+		"ORDER BY items.position",
+		{json(names).dump()}
+	);
+	for (size_t n = 0; n < possessions.size(); ++n) {
+		const auto& inv = possessions[n];
+		const auto& value = values[n];
+		const auto& e = emojis[n];
 		if (!value.quest_item && value.sellable) {
 			auto i = tr(inv, "", event);
 			drop_menu.add_select_option(dpp::select_option(tr("DROP", event) + " " + i.name, inv.name + ";" + inv.flags + ";" + std::to_string(++index)).set_emoji("❌"));
 		}
-		if (!food.empty() || !effect.empty() || inv.flags.find('+') != std::string::npos || inv.flags.find('-') != std::string::npos) {
+		if (usable[n].boolean("food") || usable[n].boolean("consumable") || inv.flags.find('+') != std::string::npos || inv.flags.find('-') != std::string::npos) {
 			auto i = tr(inv, "", event);
 			use_menu.add_select_option(dpp::select_option(tr("USE", event) + " " + i.name, inv.name + ";" + inv.flags + ";" + std::to_string(++index)).set_emoji(e.name, e.id));
 		} else if (inv.flags.substr(0, 1) == "B") {
@@ -190,9 +201,11 @@ dpp::task<void> inventory(const dpp::interaction_create_t& event, player p) {
 		m.embeds = { embed };
 	} else {
 		size_t c{content.str().length()};
-		for (const auto &inv: possessions) {
-			std::string emoji = (co_await get_emoji(inv.name, inv.flags)).format();
-			std::string description{"```ansi\n" + (co_await describe_item(inv.flags, inv.name, event, true, 80)) + "\n"};
+		const auto descriptions = co_await describe_item(possessions, event, true, 80);
+		for (size_t n = 0; n < possessions.size(); ++n) {
+			const auto& inv = possessions[n];
+			std::string emoji = emojis[n].format();
+			std::string description{"```ansi\n" + descriptions[n] + "\n"};
 			if (p.armour.name == inv.name && !equip_a) {
 				description += "\033[2;31m🫱🏼 " + tr("EQUIPPED", event) + "\033[0m ";
 				equip_a = true;
@@ -200,7 +213,7 @@ dpp::task<void> inventory(const dpp::interaction_create_t& event, player p) {
 				description += "\033[2;31m🫱🏼 " + tr("EQUIPPED", event) + "\033[0m ";
 				equip_w = true;
 			}
-			sale_info value = co_await get_sale_info(inv.name);
+			const auto& value = values[n];
 			if (value.quest_item) {
 				description += "\033[2;32m❗ " + tr("QUESTITEM", event) + "\033[0m ";
 			}
