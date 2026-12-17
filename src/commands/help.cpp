@@ -19,6 +19,7 @@
  ************************************************************************************/
 #include <ssod/ssod.h>
 #include <ssod/commands/help.h>
+#include <ssod/listeners.h>
 
 using namespace i18n;
 
@@ -41,18 +42,19 @@ dpp::task<void> help_command::route(const dpp::slashcommand_t &event)
 		})
 		.set_colour(EMBED_COLOUR)
 		.set_description(tr("HELP_TOP", event))
-		.add_field(tr("cmd_help", event), tr("HELP_HELP_DESC", event), false)
-		.add_field(tr("cmd_start", event), tr("HELP_START_DESC", event), false)
-		.add_field(tr("cmd_lore", event), tr("HELP_LORE_DESC", event), false)
-		.add_field(tr("cmd_map", event), tr("HELP_MAP_DESC", event), false)
-		.add_field(tr("cmd_vote", event), tr("HELP_VOTE_DESC", event), false)
-		.add_field(tr("cmd_profile", event), tr("HELP_PROFILE_DESC", event), false)
-		.add_field(tr("cmd_guild", event), tr("HELP_GUILD_DESC", event), false)
-		.add_field(tr("cmd_gender", event), tr("HELP_GENDER_DESC", event), false)
-		.add_field(tr("cmd_premium", event), tr("HELP_PREMIUM_DESC", event), false)
-		.add_field(tr("cmd_bio", event), tr("HELP_BIO_DESC", event), false)
-		.add_field(tr("cmd_rename", event), tr("HELP_RENAME_DESC", event), false)
-		.add_field(tr("cmd_info", event), tr("HELP_INFO_DESC", event), false)
+		.add_field(listeners::command_mention("help"), tr("HELP_HELP_DESC", event), false)
+		.add_field(listeners::command_mention("start"), tr("HELP_START_DESC", event), false)
+		.add_field(listeners::command_mention("lore"), tr("HELP_LORE_DESC", event), false)
+		.add_field(listeners::command_mention("map"), tr("HELP_MAP_DESC", event), false)
+		.add_field(listeners::command_mention("vote"), tr("HELP_VOTE_DESC", event), false)
+		.add_field(listeners::command_mention("profile"), tr("HELP_PROFILE_DESC", event), false)
+		.add_field(listeners::command_mention("guild create"), tr("HELP_GUILD_DESC", event), false)
+		.add_field(listeners::command_mention("body"), tr("HELP_GENDER_DESC", event), false)
+		.add_field(listeners::command_mention("premium"), tr("HELP_PREMIUM_DESC", event), false)
+		.add_field(listeners::command_mention("bio picture"), tr("HELP_BIO_DESC", event), false)
+		.add_field(listeners::command_mention("bio text"), tr("HELP_BIO_DESC", event), false)
+		.add_field(listeners::command_mention("rename"), tr("HELP_RENAME_DESC", event), false)
+		.add_field(listeners::command_mention("info"), tr("HELP_INFO_DESC", event), false)
 		;
 
 	event.reply(dpp::message().add_embed(embed).set_flags(dpp::m_ephemeral));

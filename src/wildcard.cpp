@@ -23,14 +23,14 @@
 
 bool match(const char* str, const char* mask)
 {
-	char* cp = NULL;
-	char* mp = NULL;
+	char* cp = nullptr;
+	char* mp = nullptr;
 	char* string = (char*)str;
 	char* wild = (char*)mask;
 
 	while ((*string) && (*wild != '*')) {
 		if ((tolower(*wild) != tolower(*string)) && (*wild != '?')) {
-			return 0;
+			return false;
 		}
 		wild++;
 		string++;
@@ -39,7 +39,7 @@ bool match(const char* str, const char* mask)
 	while (*string) {
 		if (*wild == '*') {
 			if (!*++wild) {
-				return 1;
+				return true;
 			}
 			mp = wild;
 			cp = string+1;

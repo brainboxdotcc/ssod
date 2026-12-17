@@ -80,4 +80,13 @@ namespace listeners {
 	 */
 	std::string json_commands(dpp::cluster& bot);
 
+	/**
+	 * @brief Format a clickable slash command mention, falling back to plain
+	 * command text if registration has not yet completed.
+	 *
+	 * @param name Slash command name
+	 * @return Formatted command mention
+	 */
+	std::string command_mention(const std::string& name);
+
 };

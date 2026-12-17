@@ -56,30 +56,56 @@
 
 namespace listeners {
 
-	/**
-	 * @brief Welcome a new guild to the bot with some advice on getting started
-	 * 
-	 * @param bot 
-	 * @param guild_id 
-	 * @param channel_id 
-	 */
-	dpp::task<void> send_welcome(dpp::cluster& bot, dpp::snowflake guild_id, dpp::snowflake channel_id) {
-		/*bot.message_create(
-			dpp::message(channel_id, "")
-			.add_embed(
-				dpp::embed()
-				.set_description("Welcome to the land of __Utopia__! To start your adventure use the `/start` command.\n\nTo read background information about the game world and its people at any time, use the `/lore` command.\n\nYou can get help by joining the [Brainbox.cc Discord](https://discord.gg/brainbox)")
-				.set_title("Welcome, Adventurers!")
-				.set_color(EMBED_COLOUR)
-				.set_url("https://ssod.org/")
-				.set_thumbnail(bot.me.get_avatar_url())
-				.set_footer("The Seven Spells Of Destruction", bot.me.get_avatar_url())
-			)
-		);*/
-		/* Probably successfully welcomed */
-		co_await db::co_query("UPDATE guild_cache SET welcome_sent = 1 WHERE id = ?", {guild_id});
-		co_return;
+static std::map<std::string, dpp::snowflake> command_ids;
+
+std::string command_mention(const std::string& name) {
+	auto first = dpp::utility::tokenize(name, " ");
+	auto i = command_ids.find(first[0]);
+	if (i != command_ids.end()) {
+		return fmt::format("</{}:{}>", name, i->second.str());
 	}
+	return fmt::format("`/{}`", name);
+}
+
+/**
+ * @brief Welcome a new guild to the bot with advice on getting started.
+ *
+ * @param bot Cluster reference
+ * @param guild_id Guild to welcome
+ * @param channel_id Channel to send the welcome message to
+ */
+dpp::task<void> send_welcome(dpp::cluster& bot, dpp::snowflake guild_id, dpp::snowflake channel_id) {
+	auto cc = co_await bot.co_message_create(
+		dpp::message(channel_id, "")
+		.add_embed(
+			dpp::embed()
+			.set_description(fmt::format(
+				"Seven Spells is an open-world multiplayer fantasy RPG. To begin playing, use {}.\n\n"
+				"The game is played using buttons and menus. All gameplay messages are private to you, so you can play "
+				"in any channel without disrupting other conversations.\n\n"
+				"Use {} to view the world map, {} to learn about the world and {} for further assistance.\n\n"
+				"You can also get help by joining the [Brainbox.cc Discord](https://discord.gg/brainbox).",
+				command_mention("start"), command_mention("map"), command_mention("lore"), command_mention("help")
+			))
+			.set_title("Welcome to the world of Cryptillia!")
+			.set_color(EMBED_COLOUR)
+			.set_url("https://ssod.org/")
+			.set_thumbnail(bot.me.get_avatar_url())
+			.set_footer("The Seven Spells Of Destruction", bot.me.get_avatar_url())
+		)
+	);
+
+	if (cc.is_error()) {
+		bot.log(dpp::ll_warning, fmt::format(
+			"Unable to welcome guild {} in channel {}: {}",
+			guild_id.str(), channel_id.str(), cc.get_error().message
+		));
+	}
+
+	/* Mark as processed regardless of success to avoid repeated attempts. */
+	co_await db::co_query("UPDATE guild_cache SET welcome_sent = 1 WHERE id = ?", {guild_id});
+	co_return;
+}
 
 	dpp::task<void> process_potion_drops(dpp::cluster& bot) {
 		auto rs = co_await db::co_query("SELECT user_id, origin FROM potion_drops");
@@ -107,62 +133,84 @@ namespace listeners {
 
 	/**
 	 * @brief Check every 30 seconds for new guilds and welcome them
-	 * 
+	 *
 	 * @param bot cluster ref
 	 */
 	dpp::task<void> welcome_new_guilds(dpp::cluster& bot) {
+		static const std::set<std::string> general_channels = {
+			"general", "chat", "discussion", "general-chat",
+			"общий", "общение", "чат",
+			"загальний", "спілкування",
+			"général", "salon-général",
+			"allgemein", "allgemeines",
+			"charla", "conversación",
+			"geral", "bate-papo",
+			"generale", "chiacchiere",
+			"algemeen",
+			"ogólny", "rozmowy",
+			"genel", "sohbet",
+			"allmänt", "snack",
+			"generelt", "generell",
+			"yleinen", "keskustelu",
+			"obecné", "pokec",
+			"általános", "beszélgetés",
+			"generalități", "discuții",
+			"γενικά", "συζήτηση",
+			"общ", "разговори",
+			"općenito", "razgovor",
+			"bendras", "pokalbiai",
+			"雑談", "一般",
+			"일반", "잡담",
+			"综合", "綜合", "聊天",
+			"ทั่วไป", "พูดคุย",
+			"chung", "trò-chuyện",
+			"umum", "obrolan",
+			"सामान्य", "बातचीत",
+			"عام", "دردشة"
+		};
+
 		auto result = co_await db::co_query("SELECT id FROM guild_cache WHERE welcome_sent = 0");
 		for (const auto& row : result) {
-			/* Determine the correct channel to send to */
 			dpp::snowflake guild_id = row.at("id");
 			bot.log(dpp::ll_info, "New guild: " + guild_id.str());
-			/* Temp disabled */
-			co_await db::co_query("UPDATE guild_cache SET welcome_sent = 1 WHERE id = ?", {guild_id});
-			continue;
-			auto cc = co_await bot.co_guild_get(guild_id);
+
+			auto cc = co_await bot.co_channels_get(guild_id);
 			if (cc.is_error()) {
-				/* Couldn't fetch the guild - kicked within 30 secs of inviting, bummer. */
-				co_await db::co_query("UPDATE guild_cache SET welcome_sent = 1 WHERE id = ?", {guild_id});
-				co_return;
-			}
-			dpp::guild guild = std::get<dpp::guild>(cc.value);
-			/* First try to send the message to system channel or safety alerts channel if defined */
-			if (!guild.system_channel_id.empty()) {
-				co_await send_welcome(bot, guild.id, guild.system_channel_id);
-				co_return;
-			}
-			if (!guild.safety_alerts_channel_id.empty()) {
-				co_await send_welcome(bot, guild.id, guild.safety_alerts_channel_id);
-				co_return;
-			}
-			/* As a last resort if they dont have one of those channels set up, find a named
-			 * text channel that looks like its the main general/chat channel
-			 */
-			auto cc2 = co_await bot.co_channels_get(guild_id);
-			if (cc2.is_error()) {
 				/* Couldn't fetch the channels - kicked within 30 secs of inviting, bummer. */
+				bot.log(dpp::ll_warning, fmt::format("Unable to retrieve channels for guild {}: {}", guild_id.str(), cc.get_error().message));
 				co_await db::co_query("UPDATE guild_cache SET welcome_sent = 1 WHERE id = ?", {guild_id});
-				co_return;
+				continue;
 			}
-			dpp::channel_map channels = std::get<dpp::channel_map>(cc.value);
-			dpp::snowflake selected_channel_id, first_text_channel_id;
+
+			const auto& channels = std::get<dpp::channel_map>(cc.value);
+			dpp::snowflake selected_channel_id, latest_message_id;
+			bool matched_name = false;
+
 			for (const auto& c : channels) {
 				const dpp::channel& channel = c.second;
+				if (!channel.is_text_channel()) {
+					continue;
+				}
+
 				std::string lowername = dpp::lowercase(channel.name);
-				if ((lowername == "general" || lowername == "chat" || lowername == "moderators") && channel.is_text_channel()) {
+				bool name_matches = general_channels.contains(lowername);
+
+				/* Prefer general discussion channels, using recent activity
+				 * to choose between otherwise equally suitable channels.
+				 */
+				if (selected_channel_id.empty() || (name_matches && !matched_name) || (name_matches == matched_name && channel.last_message_id > latest_message_id)) {
 					selected_channel_id = channel.id;
-					break;
-				} else if (channel.is_text_channel()) {
-					first_text_channel_id = channel.id;
+					latest_message_id = channel.last_message_id;
+					matched_name = name_matches;
 				}
 			}
-			if (selected_channel_id.empty() && !first_text_channel_id.empty()) {
-				selected_channel_id = first_text_channel_id;
-			}
+
 			if (!selected_channel_id.empty()) {
+				bot.log(dpp::ll_info, fmt::format("Welcoming guild {} in channel {}", guild_id.str(), selected_channel_id.str()));
 				co_await send_welcome(bot, guild_id, selected_channel_id);
 			} else {
 				/* What sort of server has NO text channels and invites a game bot??? */
+				bot.log(dpp::ll_warning, "No suitable welcome channel in guild " + guild_id.str());
 				co_await db::co_query("UPDATE guild_cache SET welcome_sent = 1 WHERE id = ?", {guild_id});
 			}
 		}
@@ -226,6 +274,9 @@ namespace listeners {
 							bot.log(dpp::ll_error, cc.http_info.body);
 						}
 						auto slashcommands = std::get<dpp::slashcommand_map>(cc.value);
+						for (const auto& [id, command] : slashcommands) {
+							command_ids[command.name] = id;
+						}
 						bot.log(dpp::ll_info, "Registered " + std::to_string(slashcommands.size()) + " application commands");
 					}
 				);
@@ -246,26 +297,26 @@ namespace listeners {
 			bot.start_timer([set_presence](dpp::timer t) {
 				set_presence();
 			}, 240);
-			bot.start_timer([&bot](dpp::timer t) {
-				post_botlists(bot).sync_wait();
+			bot.start_timer([&bot](dpp::timer t) -> dpp::task<void> {
+				co_await post_botlists(bot);
 			}, 60 * 15);
-			bot.start_timer([&bot](dpp::timer t) {
-				welcome_new_guilds(bot).sync_wait();
+			bot.start_timer([&bot](dpp::timer t) -> dpp::task<void> {
+				co_await welcome_new_guilds(bot);
 			}, 30);
-			bot.start_timer([](dpp::timer t) {
-				end_abandoned_pvp().sync_wait();
+			bot.start_timer([](dpp::timer t) -> dpp::task<void> {
+				co_await end_abandoned_pvp();
 			}, 10);
-			bot.start_timer([&bot](dpp::timer t) {
-				process_potion_drops(bot).sync_wait();
-				cleanup_idle_live_players().sync_wait();
+			bot.start_timer([&bot](dpp::timer t) -> dpp::task<void> {
+				co_await process_potion_drops(bot);
+				co_await cleanup_idle_live_players();
 				i18n::check_lang_reload(bot);
 			}, 60);
 			bot.start_timer([](dpp::timer t) {
 				/* Garbage collect free memory by consolidating free malloc() blocks */
 				malloc_trim(0);
 			}, 600);
-			bot.start_timer([&bot](dpp::timer t) {
-				check_effects(bot).sync_wait();
+			bot.start_timer([&bot](dpp::timer t) -> dpp::task<void> {
+				co_await check_effects(bot);
 			}, 1);
 
 			set_presence();
