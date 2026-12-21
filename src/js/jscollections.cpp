@@ -25,13 +25,13 @@ extern "C" duk_bool_t check_exec_timeout(void* udata);
 
 namespace js {
 
-static constexpr const char* storage_key = "\xff" "collection.storage";
-static constexpr const char* kind_key = "\xff" "collection.kind";
+static constexpr const char* storage_key = DUK_HIDDEN_SYMBOL("collection.storage");
+static constexpr const char* kind_key = DUK_HIDDEN_SYMBOL("collection.kind");
 static constexpr const char* marker = "$ssod.collection.v1";
-static constexpr const char* parse_key = "\xff" "collection.parse";
-static constexpr const char* reviver_key = "\xff" "collection.reviver";
-static constexpr const char* map_proto = "\xff" "collection.map.prototype";
-static constexpr const char* set_proto = "\xff" "collection.set.prototype";
+static constexpr const char* parse_key = DUK_HIDDEN_SYMBOL("collection.parse");
+static constexpr const char* reviver_key = DUK_HIDDEN_SYMBOL("collection.reviver");
+static constexpr const char* map_proto = DUK_HIDDEN_SYMBOL("collection.map.prototype");
+static constexpr const char* set_proto = DUK_HIDDEN_SYMBOL("collection.set.prototype");
 
 /** @brief Enforce the existing interpreter deadline during native iteration. */
 static void check_timeout(duk_context* ctx) {
