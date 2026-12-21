@@ -14,6 +14,11 @@ aux_source_directory("src/parser" coresrc)
 aux_source_directory("src/js" coresrc)
 add_executable(${BOT_NAME} ${coresrc})
 
+set_source_files_properties(src/js/duktape.c PROPERTIES
+		LANGUAGE CXX
+		COMPILE_FLAGS "-x c++"
+)
+
 target_include_directories(${PROJECT_NAME} PRIVATE /usr/include/jsoncpp)
 
 target_precompile_headers(${BOT_NAME} INTERFACE "/usr/local/include/fmt/format.h")

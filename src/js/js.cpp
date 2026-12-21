@@ -27,6 +27,13 @@
 #include <ssod/paragraph.h>
 #include <ssod/database.h>
 #include <memory>
+#include <optional>
+#include <tuple>
+#include <variant>
+#include <type_traits>
+#include <utility>
+#include <cmath>
+#include <limits>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -123,6 +130,11 @@ struct sandbox_context {
 	bool memory_warned = false;
 
 	/**
+	 * @brief Current function being executed asynchronously
+	 */
+	std::string current_operation{};
+
+	/**
 	 * @brief Check and report excessive interpreter memory usage
 	 */
 	void check_memory() {
@@ -139,7 +151,8 @@ struct sandbox_context {
 	 * Must not be called whilst execution is already active.
 	 */
 	void start() {
-		started = clock::now(); active = true;
+		started = clock::now();
+		active = true;
 	}
 
 	/**
@@ -151,7 +164,8 @@ struct sandbox_context {
 	 * Must only be called whilst execution is active.
 	 */
 	void stop() {
-		elapsed += clock::now() - started; active = false;
+		elapsed += clock::now() - started;
+		active = false;
 	}
 
 	/**
@@ -241,9 +255,9 @@ extern "C" duk_bool_t check_exec_timeout(void* udata) {
 	return static_cast<sandbox_context*>(udata)->expired();
 }
 
-void sandbox_fatal(void *udata, const char *msg);
-
-
+[[noreturn]] void sandbox_fatal(void *udata, const char *msg) {
+	throw std::runtime_error("Fatal JS error: " + std::string(msg ? msg : "Unknown error"));
+}
 
 static paragraph& duk_get_udata(duk_context* ctx) {
 	duk_memory_functions funcs;
@@ -251,9 +265,12 @@ static paragraph& duk_get_udata(duk_context* ctx) {
 	return static_cast<sandbox_context*>(funcs.udata)->p;
 }
 
-static void define_func(duk_context* ctx, const std::string &name, duk_c_function func, int nargs) {
+static void define_func(duk_context* ctx, const std::string& name, duk_c_function func, int nargs) {
 	duk_push_string(ctx, name.c_str());
 	duk_push_c_function(ctx, func, nargs);
+	duk_push_string(ctx, "name");
+	duk_push_string(ctx, name.c_str());
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_FORCE);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE);
 }
 
@@ -269,42 +286,33 @@ static void define_string(duk_context* ctx, const std::string &name, const std::
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE);
 }
 
-static duk_ret_t js_print(duk_context *cx) {
+static std::string variadic_string(duk_context* cx) {
 	int argc = duk_get_top(cx);
 	std::string output;
 	if (argc < 1) {
-		return 0;
+		return "";
 	}
 	for (int i = 0; i < argc; i++) {
 		output.append(duk_to_string(cx, i - argc)).append(" ");
 	}
+	return output;
+}
+
+static duk_ret_t js_print(duk_context *cx) {
+	std::string output = variadic_string(cx);
 	paragraph& p = duk_get_udata(cx);
 	(*p.output) << output;
 	return 0;
 }
 
 static duk_ret_t js_log(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	std::string output;
-	if (argc < 1) {
-		return 0;
-	}
-	for (int i = 0; i < argc; i++) {
-		output.append(duk_to_string(cx, i - argc)).append(" ");
-	}
+	std::string output = variadic_string(cx);
 	bot->log(dpp::ll_debug, output);
 	return 0;
 }
 
 static dpp::task<duk_ret_t> js_tag(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	std::string output;
-	if (argc < 1) {
-		co_return 0;
-	}
-	for (int i = 0; i < argc; i++) {
-		output.append(duk_to_string(cx, i - argc)).append(" ");
-	}
+	std::string output = variadic_string(cx);
 	paragraph& p = duk_get_udata(cx);
 	if (p.id == 0) {
 		bot->log(dpp::ll_warning, "JS tag(): Cannot recursively execute a script tag inside tag()!");
@@ -341,10 +349,98 @@ void init(dpp::cluster& _bot) {
 	bot = &_bot;
 }
 
+using js_value = std::variant<std::string, double>;
+
+template<typename T> static inline std::optional<T> get_parameter(duk_context* cx, duk_idx_t index) {
+	if constexpr (std::is_same_v<T, std::string>) {
+		if (duk_is_string(cx, index)) {
+			duk_size_t len;
+			const char* str = duk_get_lstring(cx, index, &len);
+			return std::string(str, len);
+		}
+	} else if constexpr (std::is_same_v<T, bool>) {
+		if (duk_is_boolean(cx, index)) {
+			return duk_get_boolean(cx, index) != 0;
+		}
+	} else if constexpr (std::is_integral_v<T>) {
+		if (duk_is_number(cx, index)) {
+			double value = std::trunc(duk_get_number(cx, index));
+			double limit = std::ldexp(1.0, std::numeric_limits<T>::digits);
+			double lower = std::is_signed_v<T> ? -limit : 0.0;
+
+			if (value >= lower && value < limit) {
+			       return static_cast<T>(value);
+			}
+		}
+	} else if constexpr (std::is_floating_point_v<T>) {
+		if (duk_is_number(cx, index)) {
+			return static_cast<T>(duk_get_number(cx, index));
+		}
+	} else if constexpr (std::is_same_v<T, js_value>) {
+		if (auto str = get_parameter<std::string>(cx, index)) {
+			return js_value{std::move(*str)};
+		}
+		if (auto num = get_parameter<double>(cx, index)) {
+			return js_value{*num};
+		}
+	} else {
+		static_assert(!std::is_same_v<T, T>, "Unsupported JS parameter type");
+	}
+
+	return std::nullopt;
+}
+
+static inline std::string current_function_name(duk_context* cx) {
+	duk_memory_functions funcs;
+	duk_get_memory_functions(cx, &funcs);
+
+	auto& sandbox = *static_cast<sandbox_context*>(funcs.udata);
+
+	if (!sandbox.current_operation.empty()) {
+		return sandbox.current_operation;
+	}
+
+	duk_push_current_function(cx);
+
+	if (!duk_is_object(cx, -1)) {
+		duk_pop(cx);
+		return "<unknown>";
+	}
+
+	duk_get_prop_string(cx, -1, "name");
+
+	const char* name = duk_get_string(cx, -1);
+	std::string result = name ? name : "<anonymous>";
+
+	duk_pop_2(cx);
+	return result;
+}
+
+template<typename... Args> static inline std::optional<std::tuple<Args...>> get_parameters(duk_context* cx) {
+	auto argc = duk_get_top(cx);
+
+	if (argc != sizeof...(Args)) {
+		bot->log(dpp::ll_warning, fmt::format("JS {}: incorrect number of parameters: {} (expected {})", current_function_name(cx), argc, sizeof...(Args)));
+		return std::nullopt;
+	}
+
+	duk_idx_t index = 0;
+	std::tuple<std::optional<Args>...> params{get_parameter<Args>(cx, index++)...};
+
+	if (!std::apply([](const auto&... args) { return (args.has_value() && ...); }, params)) {
+		bot->log(dpp::ll_warning, fmt::format("JS {}: incorrect parameter type or value", current_function_name(cx)));
+		return std::nullopt;
+	}
+
+	return std::apply([](auto&... args) { return std::tuple<Args...>{std::move(*args)...}; }, params);
+}
+
+inline std::string js_value_to_string(const js_value& value) {
+	return std::holds_alternative<std::string>(value) ? std::get<std::string>(value) : fmt::format("{0:f}", std::get<double>(value));
+}
+
 static duk_ret_t js_get_name(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_name: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -353,9 +449,7 @@ static duk_ret_t js_get_name(duk_context *cx) {
 }
 
 static duk_ret_t js_get_race(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_race: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -364,9 +458,7 @@ static duk_ret_t js_get_race(duk_context *cx) {
 }
 
 static duk_ret_t js_get_profession(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_profession: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -375,9 +467,7 @@ static duk_ret_t js_get_profession(duk_context *cx) {
 }
 
 static duk_ret_t js_get_gender(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_gender: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -386,9 +476,7 @@ static duk_ret_t js_get_gender(duk_context *cx) {
 }
 
 static duk_ret_t js_get_stamina(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_stamina: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -397,9 +485,7 @@ static duk_ret_t js_get_stamina(duk_context *cx) {
 }
 
 static duk_ret_t js_get_skill(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_skill: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -408,9 +494,7 @@ static duk_ret_t js_get_skill(duk_context *cx) {
 }
 
 static duk_ret_t js_get_luck(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_luck: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -419,9 +503,7 @@ static duk_ret_t js_get_luck(duk_context *cx) {
 }
 
 static duk_ret_t js_get_sneak(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_sneak: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -430,9 +512,7 @@ static duk_ret_t js_get_sneak(duk_context *cx) {
 }
 
 static duk_ret_t js_get_speed(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_speed: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -441,9 +521,7 @@ static duk_ret_t js_get_speed(duk_context *cx) {
 }
 
 static duk_ret_t js_get_silver(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_silver: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -452,9 +530,7 @@ static duk_ret_t js_get_silver(duk_context *cx) {
 }
 
 static duk_ret_t js_get_gold(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_gold: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -463,9 +539,7 @@ static duk_ret_t js_get_gold(duk_context *cx) {
 }
 
 static duk_ret_t js_get_rations(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_rations: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -474,9 +548,7 @@ static duk_ret_t js_get_rations(duk_context *cx) {
 }
 
 static duk_ret_t js_get_experience(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_experience: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -485,9 +557,7 @@ static duk_ret_t js_get_experience(duk_context *cx) {
 }
 
 static duk_ret_t js_get_level(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_experience: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -496,9 +566,7 @@ static duk_ret_t js_get_level(duk_context *cx) {
 }
 
 static duk_ret_t js_get_notoriety(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_notoriety: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -507,9 +575,7 @@ static duk_ret_t js_get_notoriety(duk_context *cx) {
 }
 
 static duk_ret_t js_get_days(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_days: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -518,9 +584,7 @@ static duk_ret_t js_get_days(duk_context *cx) {
 }
 
 static duk_ret_t js_get_scrolls(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_scrolls: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -529,9 +593,7 @@ static duk_ret_t js_get_scrolls(duk_context *cx) {
 }
 
 static duk_ret_t js_get_paragraph(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_paragraph: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -540,9 +602,7 @@ static duk_ret_t js_get_paragraph(duk_context *cx) {
 }
 
 static duk_ret_t js_get_parent(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_parent: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -552,9 +612,7 @@ static duk_ret_t js_get_parent(duk_context *cx) {
 
 
 static duk_ret_t js_get_armour(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_armour: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -563,9 +621,7 @@ static duk_ret_t js_get_armour(duk_context *cx) {
 }
 
 static duk_ret_t js_get_weapon(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_weapon: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -574,9 +630,7 @@ static duk_ret_t js_get_weapon(duk_context *cx) {
 }
 
 static duk_ret_t js_get_last_use(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_last_use: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -585,9 +639,7 @@ static duk_ret_t js_get_last_use(duk_context *cx) {
 }
 
 static duk_ret_t js_get_last_strike(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_last_strike: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -596,9 +648,7 @@ static duk_ret_t js_get_last_strike(duk_context *cx) {
 }
 
 static duk_ret_t js_get_pinned(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_pinned: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -607,9 +657,7 @@ static duk_ret_t js_get_pinned(duk_context *cx) {
 }
 
 static duk_ret_t js_get_muted(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_muted: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -618,9 +666,7 @@ static duk_ret_t js_get_muted(duk_context *cx) {
 }
 
 static duk_ret_t js_get_mana(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_mana: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -629,9 +675,7 @@ static duk_ret_t js_get_mana(duk_context *cx) {
 }
 
 static duk_ret_t js_get_mana_tick(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 0) {
-		bot->log(dpp::ll_warning, "JS get_mana_tick: incorrect number of parameters: " +std::to_string(argc));
+	if (!get_parameters<>(cx)) {
 		return 0;
 	}
 	paragraph& p = duk_get_udata(cx);
@@ -640,15 +684,11 @@ static duk_ret_t js_get_mana_tick(duk_context *cx) {
 }
 
 static dpp::task<duk_ret_t> js_get_key(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS get_key: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	const char* key = duk_get_string(cx, 0);
-	if (!key) {
-		co_return 0;
-	}
+	auto& [key] = *params;
 	paragraph& p = duk_get_udata(cx);
 	auto rs = co_await db::co_query("SELECT kv_value FROM kv_store WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
 	if (rs.empty()) {
@@ -660,15 +700,11 @@ static dpp::task<duk_ret_t> js_get_key(duk_context *cx) {
 }
 
 static dpp::task<duk_ret_t> js_delete_key(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS delete_key: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	const char* key = duk_get_string(cx, 0);
-	if (!key) {
-		co_return 0;
-	}
+	auto& [key] = *params;
 	paragraph& p = duk_get_udata(cx);
 	co_await db::co_query("DELETE FROM kv_store WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
 	co_return 0;
@@ -676,48 +712,23 @@ static dpp::task<duk_ret_t> js_delete_key(duk_context *cx) {
 
 
 static dpp::task<duk_ret_t> js_set_key(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 2) {
-		bot->log(dpp::ll_warning, "JS set_key: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string, js_value>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	if (!duk_is_string(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_key: parameter 1 is not a string");
-		co_return 0;
-	}
-	std::string v;
-	if (duk_is_string(cx, -1)) {
-		const char* value = duk_get_string(cx, -1);
-		v = value ? value : "";
-	} else {
-		auto value = (double)duk_get_number(cx, -1);
-		v = fmt::format("{0:f}", value);
-	}
-	const char* key = duk_get_string(cx, 0);
-	if (!key) {
-		co_return 0;
-	}
+	auto& [key, value] = *params;
+	std::string v = js_value_to_string(value);
 	paragraph& p = duk_get_udata(cx);
 	co_await db::co_query("INSERT INTO kv_store (user_id, kv_key, kv_value) VALUES(?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", { p.cur_player->event.command.usr.id, key, v, v });
 	co_return 0;
 }
 
 static duk_ret_t js_toast(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 2) {
-		bot->log(dpp::ll_warning, "JS toast: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string, std::string>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_string(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS toast: parameter 1 is not a string");
-		return 0;
-	}
-	if (!duk_is_string(cx, -1)) {
-		bot->log(dpp::ll_warning, "JS toast: parameter 2 is not a string");
-		return 0;
-	}
-	const char* text = duk_get_string(cx, 0);
-	const char* image = duk_get_string(cx, -1);
+	auto& [text, image] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_toast(toast{ .message = text, .image = image });
 	return 0;
@@ -725,591 +736,407 @@ static duk_ret_t js_toast(duk_context *cx) {
 
 
 static duk_ret_t js_set_name(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_name: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_string(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_name: parameter 1 is not a number");
-		return 0;
-	}
-	const char* new_value = duk_get_string(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->name = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_race(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_race: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_race: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->race = (player_race)new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_profession(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_profession: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_profession: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->profession = (player_profession)new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_gender(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_gender: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_string(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_gender: parameter 1 is not a number");
-		return 0;
-	}
-	const char* new_value = duk_get_string(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->gender = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_stamina(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_stamina: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_stamina: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->stamina = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_skill(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_skill: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_skill: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->skill = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_luck(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_luck: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_luck: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->luck = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_sneak(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_sneak: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_sneak: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->sneak = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_speed(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_speed: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_speed: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->speed = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_silver(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_silver: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_silver: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->silver = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_gold(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_gold: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_gold: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->gold = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_rations(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_rations: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_rations: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->rations = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_experience(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_experience: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_experience: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->experience = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_notoriety(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_notoriety: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_notoriety: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->notoriety = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_days(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_days: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_days: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->days = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_scrolls(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_scrolls: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_scrolls: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->scrolls = std::min(7L, std::max(0L, new_value));
 	return 0;
 }
 
 static duk_ret_t js_set_paragraph(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_paragraph: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_paragraph: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->paragraph = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_armour(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_armour: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_armour: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->armour.rating = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_weapon(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_weapon: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_weapon: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->weapon.rating = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_last_use(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_last_use: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_last_use: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->last_use = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_last_strike(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_last_strike: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_last_strike: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->last_strike = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_pinned(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_pinned: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_pinned: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->pinned = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_muted(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_muted: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_muted: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->muted = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_mana(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_mana: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_mana: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->mana = new_value;
 	return 0;
 }
 
 static duk_ret_t js_set_mana_tick(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS set_mana_tick: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_mana_tick: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->mana_tick = new_value;
 	return 0;
 }
 
 static duk_ret_t js_add_stamina(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_stamina: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_stamina: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_stamina(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_skill(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_skill: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_skill: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_skill(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_luck(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_luck: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_luck: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_luck(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_sneak(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_sneak: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_sneak: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_sneak(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_speed(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_speed: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_speed: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_speed(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_silver(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_silver: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_silver: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_silver(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_gold(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_gold: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_gold: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_gold(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_rations(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_rations: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_rations: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_rations(new_value);
 	return 0;
 }
 
 static dpp::task<duk_ret_t> js_add_experience(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_experience: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_experience: parameter 1 is not a number");
-		co_return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	co_await p.cur_player->add_experience(new_value);
 	co_return 0;
 }
 
 static duk_ret_t js_add_notoriety(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_notoriety: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_notoriety: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_notoriety(new_value);
 	return 0;
 }
 
 static duk_ret_t js_add_mana(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS add_mana: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<long>(cx);
+	if (!params) {
 		return 0;
 	}
-	if (!duk_is_number(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS add_mana: parameter 1 is not a number");
-		return 0;
-	}
-	long new_value = (long)duk_get_number(cx, 0);
+	auto& [new_value] = *params;
 	paragraph& p = duk_get_udata(cx);
 	p.cur_player->add_mana(new_value);
 	return 0;
 }
 
 static dpp::task<duk_ret_t> js_get_ach_key(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS get_ach_key: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	const char* key = duk_get_string(cx, 0);
-	if (!key) {
-		co_return 0;
-	}
+	auto& [key] = *params;
 	paragraph& p = duk_get_udata(cx);
 	auto rs = co_await db::co_query("SELECT kv_value FROM achievements_kv WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
 	if (rs.empty()) {
@@ -1321,15 +1148,11 @@ static dpp::task<duk_ret_t> js_get_ach_key(duk_context *cx) {
 }
 
 static dpp::task<duk_ret_t> js_delete_ach_key(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS delete_ach_key: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	const char* key = duk_get_string(cx, 0);
-	if (!key) {
-		co_return 0;
-	}
+	auto& [key] = *params;
 	paragraph& p = duk_get_udata(cx);
 	co_await db::co_query("DELETE FROM achievements_kv WHERE user_id = ? AND kv_key = ?", { p.cur_player->event.command.usr.id, key });
 	co_return 0;
@@ -1337,42 +1160,23 @@ static dpp::task<duk_ret_t> js_delete_ach_key(duk_context *cx) {
 
 
 static dpp::task<duk_ret_t> js_set_ach_key(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 2) {
-		bot->log(dpp::ll_warning, "JS set_ach_key: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string, js_value>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	if (!duk_is_string(cx, 0)) {
-		bot->log(dpp::ll_warning, "JS set_ach_key: parameter 1 is not a string");
-		co_return 0;
-	}
-	std::string v;
-	if (duk_is_string(cx, -1)) {
-		const char* value = duk_get_string(cx, -1);
-		v = value ? value : "";
-	} else {
-		auto value = (double)duk_get_number(cx, -1);
-		v = fmt::format("{0:f}", value);
-	}
-	const char* key = duk_get_string(cx, 0);
-	if (!key) {
-		co_return 0;
-	}
+	auto& [key, value] = *params;
+	std::string v = js_value_to_string(value);
 	paragraph& p = duk_get_udata(cx);
 	co_await db::co_query("INSERT INTO achievements_kv (user_id, kv_key, kv_value) VALUES(?, ?, ?) ON DUPLICATE KEY UPDATE kv_value = ?", { p.cur_player->event.command.usr.id, key, v, v });
 	co_return 0;
 }
 
 static dpp::task<duk_ret_t> js_has_ach(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS has_ach: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	const char* slug = duk_get_string(cx, 0);
-	if (!slug) {
-		co_return 0;
-	}
+	auto& [slug] = *params;
 	paragraph& p = duk_get_udata(cx);
 	auto rs = co_await db::co_query("SELECT achievements.id FROM achievements JOIN achievements_unlocked ON achievements.id = achievements_unlocked.achievement_id AND user_id = ? WHERE slug = ?", { p.cur_player->event.command.usr.id, slug });
 	duk_push_boolean(cx, !rs.empty());
@@ -1380,15 +1184,11 @@ static dpp::task<duk_ret_t> js_has_ach(duk_context *cx) {
 }
 
 static dpp::task<duk_ret_t> js_unlock_ach(duk_context *cx) {
-	int argc = duk_get_top(cx);
-	if (argc != 1) {
-		bot->log(dpp::ll_warning, "JS unlock_ach: incorrect number of parameters: " +std::to_string(argc));
+	auto params = get_parameters<std::string>(cx);
+	if (!params) {
 		co_return 0;
 	}
-	const char* slug = duk_get_string(cx, 0);
-	if (!slug) {
-		co_return 0;
-	}
+	auto& [slug] = *params;
 	paragraph& p = duk_get_udata(cx);
 	auto achievement = co_await db::co_query("SELECT achievements.* FROM achievements WHERE slug = ?", { slug });
 	if (!achievement.empty()) {
@@ -1600,7 +1400,9 @@ dpp::task<script_result> co_run(std::string script, paragraph& original, player&
 			co_return finish(false);
 		}
 
+		sandbox.current_operation = op;
 		duk_ret_t n = co_await handler->second(ctx);
+		sandbox.current_operation.clear();
 		if (n == 0) {
 			duk_set_top(ctx, 0);
 			duk_push_undefined(ctx);
@@ -1611,10 +1413,5 @@ dpp::task<script_result> co_run(std::string script, paragraph& original, player&
 	}
 }
 
-void sandbox_fatal(void *udata, const char *msg) {
-	// Yeah, according to the docs a fatal can never return. Technically, it doesnt.
-	// At this point we should probably destroy the duk context as bad.
-	throw std::runtime_error("Fatal JS error: " + std::string(msg));
 }
 
-}
