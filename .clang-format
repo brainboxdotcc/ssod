@@ -1,0 +1,46 @@
+BasedOnStyle: LLVM
+Standard: c++20
+ColumnLimit: 160
+
+UseTab: Always
+TabWidth: 8
+IndentWidth: 8
+ContinuationIndentWidth: 8
+ConstructorInitializerIndentWidth: 8
+NamespaceIndentation: All
+AccessModifierOffset: -8
+IndentAccessModifiers: false
+IndentRequiresClause: false
+
+BreakBeforeBraces: Attach
+RequiresClausePosition: SingleLine
+AlwaysBreakTemplateDeclarations: Yes
+
+AlignAfterOpenBracket: DontAlign
+AlignOperands: DontAlign
+
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortLambdasOnASingleLine: None
+AllowShortCaseLabelsOnASingleLine: false
+
+BinPackArguments: true
+BinPackParameters: true
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+
+SpaceBeforeParens: Custom
+SpaceBeforeParensOptions:
+  AfterControlStatements: true
+  AfterRequiresInClause: true
+  AfterRequiresInExpression: true
+
+BreakStringLiterals: false
+ReflowComments: false
+SortIncludes: Never
+
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
