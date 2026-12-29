@@ -20,12 +20,14 @@
 #include <ssod/game_util.h>
 #include <fmt/format.h>
 #include <ssod/database.h>
+#include <ssod/query_builder.h>
 #include <dpp/dpp.h>
 #include <ssod/aes.h>
 #include <ssod/ssod.h>
 #include <ssod/js.h>
 #include <ssod/paragraph.h>
 #include <ssod/game_player.h>
+#include <ssod/tables.h>
 
 using namespace i18n;
 
@@ -35,7 +37,7 @@ dpp::component help_button(const dpp::interaction_create_t& event) {
 		.set_id(security::encrypt("player_nav_help"))
 		.set_label(tr("GET_HELP", event))
 		.set_url("https://discord.gg/brainbox")
-		.set_style(dpp::cos_link);		
+		.set_style(dpp::cos_link);
 }
 
 dpp::task<sale_info> get_sale_info(const std::string& name) {
@@ -106,7 +108,7 @@ static std::string format_item_description(const std::string& modifier_flags, co
 	std::string rv{ellipsis(i.description, max_desc_len)};
 
 	if (modifier_flags.substr(0, 3) == "ST+") {
-		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("STAMINA", event) + "\033[0m \033[2;34m+{}\033[0m: {}" :  tr("STAMINA", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("STAMINA", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("STAMINA", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
 	} else if (modifier_flags.substr(0, 3) == "SK+") {
 		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("SKILL", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("SKILL", event) + " **+{}**: {}"), modifier_flags.substr(3), rv);
 	} else if (modifier_flags.substr(0, 3) == "LK+") {
@@ -120,9 +122,9 @@ static std::string format_item_description(const std::string& modifier_flags, co
 	} else if (modifier_flags.substr(0, 2) == "A+") {
 		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("ARMOUR", event) + "\033[0m \033[2;34m+{}\033[0m: {}" : tr("ARMOUR", event) + " **+{}**: {}"), modifier_flags.substr(2), rv);
 	} else if (!modifier_flags.empty() && modifier_flags[0] == 'W') {
-		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("WEAPON", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("WEAPON", event) + " **{}**: {}"),modifier_flags.substr(1), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("WEAPON", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("WEAPON", event) + " **{}**: {}"), modifier_flags.substr(1), rv);
 	} else if (!modifier_flags.empty() && modifier_flags[0] == 'A') {
-		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("ARMOUR", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("ARMOUR", event) + " **{}**: {}"),modifier_flags.substr(1), rv);
+		return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("ARMOUR", event) + "\033[0m \033[2;34m{}\033[0m: {}" : tr("ARMOUR", event) + " **{}**: {}"), modifier_flags.substr(1), rv);
 	} else {
 		if (row.boolean("consumable")) {
 			return fmt::format(fmt::runtime(ansi ? "\033[2;36m" + tr("CONSUMABLE", event) + "\033[0m: {}" : tr("CONSUMABLE", event) + ": {}"), rv);
@@ -196,12 +198,18 @@ void premium_required(const dpp::interaction_create_t& event) {
 
 dpp::task<void> trigger_effect(dpp::cluster& bot, const dpp::interaction_create_t& event, player& player, const std::string& type, const std::string& requirements) {
 	uint64_t effect_id{0};
-	auto eff_type = co_await db::co_query("SELECT * FROM passive_effect_types WHERE type = ? AND requirements = ?", { type, requirements });
+	auto eff_type = co_await tables::passive_effect_types()
+		.where<"type">(type)
+		.where<"requirements">(requirements)
+		.get();
 	if (type.empty()) {
 		co_return;
 	}
 	effect_id = atol(eff_type[0].at("id"));
-	auto status = co_await db::co_query("SELECT * FROM passive_effect_status WHERE user_id = ? AND passive_effect_id = ?", { event.command.usr.id, effect_id });
+	auto status = co_await tables::passive_effect_status()
+		.where<"user_id">(event.command.usr.id)
+		.where<"passive_effect_id">(effect_id)
+		.get();
 	if (!status.empty()) {
 		co_return;
 	}
@@ -249,12 +257,16 @@ dpp::task<void> check_effects(dpp::cluster& bot) {
 					update_live_player(event, player);
 					co_await player.save(event.command.usr.id);
 				}
-				co_await db::co_query("DELETE FROM passive_effect_status WHERE id = ?", {row.at("id")});
+				co_await tables::passive_effect_status()
+					.where<"id">(row.at("id"))
+					.remove();
 				bot.log(dpp::ll_debug, "Passive effect " + row.at("type") + "/" + row.at("requirements") + " on player " + event.command.usr.id.str() + " ended");
 			}
 		} else {
 			/* If the player /reset's and abandons the game, while still having passive effects active, this clears their passive effects */
-			co_await db::co_query("DELETE FROM passive_effect_status WHERE id = ?", {row.at("id")});
+			co_await tables::passive_effect_status()
+				.where<"id">(row.at("id"))
+				.remove();
 			bot.log(dpp::ll_debug, "Passive effect " + row.at("type") + "/" + row.at("requirements") + " on deleted player " + event.command.usr.id.str());
 		}
 	}
@@ -270,7 +282,9 @@ std::string human_readable_herb_name(const std::string& herb, const dpp::interac
 }
 
 dpp::task<spell_info> get_spell_info(const std::string& name) {
-	auto rs = co_await db::co_query("SELECT * FROM spells WHERE name = ?", {name});
+	auto rs = co_await tables::spells()
+		.where<"name">(name)
+		.get();
 	if (rs.empty()) {
 		co_return spell_info{};
 	}

@@ -1,4 +1,3 @@
-
 /************************************************************************************
  *
  * The Seven Spells Of Destruction
@@ -31,6 +30,8 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
+#include <stdexcept>
 
 namespace db {
 
@@ -313,6 +314,27 @@ namespace db {
 		}
 
 		/**
+		 * @brief Render a projection identifier, including qualified wildcards.
+		 */
+		template <fixed_string Name>
+		consteval auto projection_identifier() {
+			if constexpr (Name.view() == "*") {
+				return fixed_string{"*"};
+			} else if constexpr (Name.view().ends_with(".*")) {
+				constexpr auto qualifier = [] {
+					fixed_string<Name.size() - 1> result;
+					for (std::size_t i = 0; i < Name.size() - 2; ++i) {
+						result.value[i] = Name.value[i];
+					}
+					return result;
+				}();
+				return identifier<qualifier>() + fixed_string{".*"};
+			} else {
+				return identifier<Name>();
+			}
+		}
+
+		/**
 		 * @brief Quote an unqualified identifier.
 		 *
 		 * Used for aliases and INSERT column names.
@@ -398,6 +420,8 @@ namespace db {
 				return value;
 			} else if constexpr (std::is_enum_v<type>) {
 				return parameter(static_cast<std::underlying_type_t<type>>(value));
+			} else if constexpr (std::is_same_v<type, dpp::snowflake>) {
+				return parameter<uint64_t>(value);
 			} else if constexpr (std::is_integral_v<type>) {
 				static_assert(sizeof(type) <= sizeof(uint64_t), "Unsupported integral parameter width");
 
@@ -451,9 +475,45 @@ namespace db {
 			static constexpr auto logic = Logic;
 			static constexpr auto insert_value = InsertValue;
 			static constexpr std::size_t parameter_count = N;
+			static constexpr bool dynamic = false;
 
 			std::array<parameter_type, N> values{};
 		};
+
+		template <fixed_string SQL>
+		struct dynamic_in_node {
+			static constexpr auto kind = clause::where;
+			static constexpr auto sql = SQL;
+			static constexpr auto column = fixed_string{""};
+			static constexpr auto logic = logical::conjunction;
+			static constexpr auto insert_value = fixed_string{""};
+			static constexpr std::size_t parameter_count = 0;
+			static constexpr bool dynamic = true;
+
+			paramlist values;
+		};
+
+		inline std::string expand_sql(std::string_view sql, const std::vector<std::size_t>& list_sizes) {
+			std::string result;
+			std::size_t index = 0;
+			result.reserve(sql.size());
+
+			for (char c : sql) {
+				if (c != '\x1f') {
+					result += c;
+					continue;
+				}
+
+				const auto size = list_sizes.at(index++);
+				for (std::size_t i = 0; i < size; ++i) {
+					if (i != 0) {
+						result += ", ";
+					}
+					result += '?';
+				}
+			}
+			return result;
+		}
 
 		/**
 		 * @brief Construct a node containing bound parameter values.
@@ -616,7 +676,83 @@ namespace db {
 			return count;
 		}
 
-	} // namespace query_detail
+	}
+
+	/**
+	 * @brief Compose complete SELECT statements using UNION or UNION ALL.
+	 *
+	 * Dynamic IN lists are not supported in compound queries.
+	 */
+	template <typename Left, typename Right, bool All>
+	class union_builder {
+		Left lhs;
+		Right rhs;
+
+	public:
+		using query_builder_tag = void;
+		static constexpr bool has_dynamic_parameters = false;
+		static constexpr bool has_wildcard_projection = Left::has_wildcard_projection || Right::has_wildcard_projection;
+		static constexpr std::size_t projection_count = Left::projection_count;
+		static constexpr std::size_t parameter_count = Left::parameter_count + Right::parameter_count;
+
+		static_assert(!Left::has_dynamic_parameters && !Right::has_dynamic_parameters, "Dynamic IN lists are not supported in UNION queries");
+		static_assert(has_wildcard_projection || Left::projection_count == Right::projection_count, "UNION projection counts differ");
+
+		static_assert(Left::select_sql().size() > 0 && Right::select_sql().size() > 0, "UNION requires SELECT operands");
+
+		union_builder(Left left_query, Right right_query) : lhs(std::move(left_query)), rhs(std::move(right_query)) {
+		}
+
+		static consteval auto select_sql() {
+			constexpr auto op = [] {
+				if constexpr (All) {
+					return fixed_string{") UNION ALL ("};
+				} else {
+					return fixed_string{") UNION ("};
+				}
+			}();
+			return fixed_string{"("} + Left::select_sql() + op + Right::select_sql() + fixed_string{")"};
+		}
+
+		auto select_parameters() const {
+			std::array<parameter_type, parameter_count> result{};
+			std::size_t pos = 0;
+			for (auto& value : lhs.select_parameters()) {
+				result[pos++] = std::move(value);
+			}
+			for (auto& value : rhs.select_parameters()) {
+				result[pos++] = std::move(value);
+			}
+			return result;
+		}
+
+		template <typename Query>
+		requires requires { typename Query::query_builder_tag; } auto union_with(Query query) && {
+			return union_builder<union_builder, Query, false>{std::move(*this), std::move(query)};
+		}
+
+		template <typename Query>
+		requires requires { typename Query::query_builder_tag; } auto union_all(Query query) && {
+			return union_builder<union_builder, Query, true>{std::move(*this), std::move(query)};
+		}
+
+		[[nodiscard]] std::string to_sql() const {
+			constexpr auto sql = select_sql();
+			return std::string{sql.c_str()};
+		}
+
+		[[nodiscard]] dpp::async<resultset> get() const {
+			constexpr auto sql = select_sql();
+			static_assert(query_detail::placeholder_count<sql>() == parameter_count, "SQL placeholder and parameter counts differ");
+			static const std::string statement{sql.c_str()};
+			paramlist parameters;
+			parameters.reserve(parameter_count);
+			for (auto& value : select_parameters()) {
+				parameters.emplace_back(std::move(value));
+			}
+			return db::co_query(statement, parameters);
+		}
+	};
 
 	/**
 	 * @brief Query builder type.
@@ -675,16 +811,17 @@ namespace db {
 		void collect_clause(std::array<parameter_type, N>& result, std::size_t& pos) const {
 			std::apply(
 				[&]<typename... Entries>(const Entries&... entries) {
-					([&] {
-						if constexpr (Entries::kind == Kind) {
-							for (const auto& value : entries.values) {
-								result[pos++] = value;
+					(
+						[&] {
+							if constexpr (Entries::kind == Kind) {
+								for (const auto& value : entries.values) {
+									result[pos++] = value;
+								}
 							}
-						}
-					}(), ...);
+						}(),
+					...);
 				},
-				nodes
-			);
+			nodes);
 		}
 
 		/**
@@ -695,6 +832,7 @@ namespace db {
 		 */
 		template <clause... Kinds>
 		auto collect() const {
+			static_assert(!has_dynamic_parameters, "Dynamic queries require runtime parameter collection");
 			constexpr std::size_t size = (std::size_t{0} + ... + params<Kinds>);
 
 			std::array<parameter_type, size> result{};
@@ -703,6 +841,44 @@ namespace db {
 			(collect_clause<Kinds>(result, pos), ...);
 
 			return result;
+		}
+
+		struct dynamic_parameters {
+			paramlist values;
+			std::vector<std::size_t> list_sizes;
+		};
+
+		template <clause Kind>
+		void collect_dynamic_clause(dynamic_parameters& result) const {
+			std::apply(
+				[&]<typename... Entries>(const Entries&... entries) {
+					(
+						[&] {
+							if constexpr (Entries::kind == Kind) {
+								if constexpr (Entries::dynamic) {
+									result.list_sizes.push_back(entries.values.size());
+								}
+								for (const auto& value : entries.values) {
+									result.values.emplace_back(value);
+								}
+							}
+						}(),
+						...);
+				},
+				nodes);
+		}
+
+		template <clause... Kinds>
+		auto collect_dynamic() const {
+			dynamic_parameters result;
+			(collect_dynamic_clause<Kinds>(result), ...);
+			return result;
+		}
+
+		template <fixed_string SQL, clause... Kinds>
+		dpp::async<resultset> execute_dynamic() const {
+			auto parameters = collect_dynamic<Kinds...>();
+			return db::co_query(query_detail::expand_sql(SQL.view(), parameters.list_sizes), parameters.values);
 		}
 
 		/**
@@ -794,7 +970,11 @@ namespace db {
 
 		static constexpr std::size_t parameter_count = (std::size_t{0} + ... + Nodes::parameter_count);
 
+		static constexpr bool has_dynamic_parameters = (false || ... || Nodes::dynamic);
+
 		static constexpr std::size_t projection_count = count<clause::projection>;
+		static constexpr bool has_wildcard_projection = projection_count == 0 ||
+			(false || ... || (Nodes::kind == clause::projection && (Nodes::sql.view() == "*" || Nodes::sql.view().ends_with(".*"))));
 
 		/**
 		 * @brief Construct an empty query.
@@ -815,7 +995,7 @@ namespace db {
 		 */
 		template <fixed_string First, fixed_string... Rest>
 		auto select() && {
-			auto next = std::move(*this).append(query_detail::make_node<clause::projection, query_detail::identifier<First>()>());
+			auto next = std::move(*this).append(query_detail::make_node<clause::projection, query_detail::projection_identifier<First>()>());
 
 			if constexpr (sizeof...(Rest) == 0) {
 				return next;
@@ -978,14 +1158,15 @@ namespace db {
 		}
 
 		/**
-	 * @brief Add an IN or NOT IN subquery.
-	 *
-	 * The subquery is compiled into the parent SQL statement.
-	 * It is never executed separately.
-	 */
+		 * @brief Add an IN or NOT IN subquery.
+		 *
+		 * The subquery is compiled into the parent SQL statement.
+		 * It is never executed separately.
+		 */
 		template <fixed_string Column, bool Negated = false, typename Query>
 		requires requires { typename Query::query_builder_tag; } auto where_in(const Query& subquery) && {
-			static_assert(Query::projection_count == 1, "IN subquery must select exactly one column");
+			static_assert(!Query::has_dynamic_parameters, "Dynamic IN lists are not supported in subqueries");
+			static_assert(!Query::has_wildcard_projection && Query::projection_count == 1, "IN subquery must select exactly one column");
 
 			constexpr auto op = [] {
 				if constexpr (Negated) {
@@ -1000,6 +1181,41 @@ namespace db {
 			return std::move(*this).append(query_detail::make_nested_node<clause::where, sql>(subquery.select_parameters()));
 		}
 
+		/**
+		 * @brief Add an IN predicate with a non-empty runtime-sized list.
+		 */
+		template <fixed_string Column, bool Negated = false, typename Container>
+		auto where_in_dynamic(const Container& values) && {
+			constexpr auto name = query_detail::identifier<Column>();
+			constexpr auto op = [] {
+				if constexpr (Negated) {
+					return fixed_string{" NOT IN ("};
+				} else {
+					return fixed_string{" IN ("};
+				}
+			}();
+			constexpr auto fragment = name + op + fixed_string{"\x1f)"};
+
+			if (values.empty()) {
+				throw std::invalid_argument("Dynamic IN list cannot be empty");
+			}
+
+			paramlist converted;
+			converted.reserve(values.size());
+			for (const auto& value : values) {
+				converted.emplace_back(query_detail::parameter(value));
+			}
+			return std::move(*this).append(query_detail::dynamic_in_node<fragment>{std::move(converted)});
+		}
+
+		/**
+		 * @brief Add a NOT IN predicate with a non-empty runtime-sized list.
+		 */
+		template <fixed_string Column, typename Container>
+		auto where_not_in_dynamic(const Container& values) && {
+			return std::move(*this).template where_in_dynamic<Column, true>(values);
+		}
+
 		template <fixed_string Column, typename T>
 		auto where_not_in(const T& value) && {
 			return std::move(*this).template where_in<Column, true>(value);
@@ -1010,6 +1226,7 @@ namespace db {
 		 */
 		template <bool Negated = false, typename Query>
 		requires requires { typename Query::query_builder_tag; } auto where_exists(const Query& subquery) && {
+			static_assert(!Query::has_dynamic_parameters, "Dynamic IN lists are not supported in subqueries");
 			constexpr auto prefix = [] {
 				if constexpr (Negated) {
 					return fixed_string{"NOT EXISTS ("};
@@ -1049,6 +1266,7 @@ namespace db {
 			auto group = std::forward<Callable>(callable)(query_builder<Table>{});
 
 			using group_type = decltype(group);
+			static_assert(!group_type::has_dynamic_parameters, "Dynamic IN lists are not supported in predicate groups");
 
 			constexpr auto sql = fixed_string{"("} + group_type::predicate_sql() + fixed_string{")"};
 
@@ -1084,7 +1302,8 @@ namespace db {
 		 */
 		template <fixed_string Alias, typename Query>
 		requires requires { typename Query::query_builder_tag; } auto select_sub(const Query& subquery) && {
-			static_assert(Query::projection_count == 1, "Scalar subquery must select exactly one column");
+			static_assert(!Query::has_dynamic_parameters, "Dynamic IN lists are not supported in subqueries");
+			static_assert(!Query::has_wildcard_projection && Query::projection_count == 1, "Scalar subquery must select exactly one column");
 
 			constexpr auto sql = fixed_string{"("} + Query::select_sql() + fixed_string{") AS "} + query_detail::simple_identifier<Alias>();
 
@@ -1108,6 +1327,7 @@ namespace db {
 		 */
 		template <fixed_string Alias, fixed_string Lhs, fixed_string Rhs, join_type Join = inner, typename Query>
 		requires requires { typename Query::query_builder_tag; } auto join_sub(const Query& subquery) && {
+			static_assert(!Query::has_dynamic_parameters, "Dynamic IN lists are not supported in subqueries");
 			constexpr auto sql = query_detail::join_sql<Join>() + fixed_string{"("} + Query::select_sql() + fixed_string{") AS "} +
 				query_detail::simple_identifier<Alias>() + fixed_string{" ON "} + query_detail::identifier<Lhs>() + fixed_string{" = "} +
 				query_detail::identifier<Rhs>();
@@ -1323,6 +1543,22 @@ namespace db {
 		}
 
 		/**
+		 * @brief Combine this SELECT with another SELECT, removing duplicates.
+		 */
+		template <typename Query>
+		requires requires { typename Query::query_builder_tag; } auto union_with(Query query) && {
+			return union_builder<query_builder, Query, false>{std::move(*this), std::move(query)};
+		}
+
+		/**
+		 * @brief Combine this SELECT with another SELECT, retaining duplicates.
+		 */
+		template <typename Query>
+		requires requires { typename Query::query_builder_tag; } auto union_all(Query query) && {
+			return union_builder<query_builder, Query, true>{std::move(*this), std::move(query)};
+		}
+
+		/**
 		 * @brief Compile the SELECT statement.
 		 *
 		 * Clause order is canonical, regardless of fluent call order.
@@ -1441,14 +1677,25 @@ namespace db {
 		 */
 		[[nodiscard]] std::string to_sql() const {
 			constexpr auto sql = select_sql();
-			return std::string{sql.c_str()};
+			if constexpr (has_dynamic_parameters) {
+				auto parameters = collect_dynamic<clause::projection, clause::join, clause::where, clause::group, clause::having, clause::order,
+					clause::limit, clause::offset>();
+				return query_detail::expand_sql(sql.view(), parameters.list_sizes);
+			} else {
+				return std::string{sql.c_str()};
+			}
 		}
 
 		/**
 		 * @brief Execute a SELECT and return the existing resultset.
 		 */
 		[[nodiscard]] dpp::async<resultset> get() const {
-			return execute<select_sql()>(select_parameters());
+			if constexpr (has_dynamic_parameters) {
+				return execute_dynamic<select_sql(), clause::projection, clause::join, clause::where, clause::group, clause::having,
+					clause::order, clause::limit, clause::offset>();
+			} else {
+				return execute<select_sql()>(select_parameters());
+			}
 		}
 
 		/**
@@ -1470,17 +1717,35 @@ namespace db {
 		}
 
 		/**
+		 * @brief Execute SELECT COUNT(*) AS count and return true if there are any rows.
+		 *
+		 * Existing WHERE and JOIN clauses are preserved.
+		 */
+		[[nodiscard]] dpp::task<bool> exists() && requires (count<clause::projection> == 0) {
+			auto rs = co_await std::move(*this).count_rows();
+			co_return !rs.empty() && std::stoull(rs[0].at("count")) > 0;
+		}
+
+		/**
 		 * @brief Execute an UPDATE.
 		 */
 		[[nodiscard]] dpp::async<resultset> update() const {
-			return execute<update_sql()>(collect<clause::assignment, clause::where, clause::order, clause::limit>());
+			if constexpr (has_dynamic_parameters) {
+				return execute_dynamic<update_sql(), clause::assignment, clause::where, clause::order, clause::limit>();
+			} else {
+				return execute<update_sql()>(collect<clause::assignment, clause::where, clause::order, clause::limit>());
+			}
 		}
 
 		/**
 		 * @brief Execute a DELETE.
 		 */
 		[[nodiscard]] dpp::async<resultset> remove() const {
-			return execute<delete_sql()>(collect<clause::where, clause::order, clause::limit>());
+			if constexpr (has_dynamic_parameters) {
+				return execute_dynamic<delete_sql(), clause::where, clause::order, clause::limit>();
+			} else {
+				return execute<delete_sql()>(collect<clause::where, clause::order, clause::limit>());
+			}
 		}
 
 		/**
@@ -1547,4 +1812,4 @@ namespace db {
 		return db::call_procedure(std::string{Procedure.c_str()}, paramlist{query_detail::parameter(std::forward<Args>(args))...});
 	}
 
-} // namespace db
+}
