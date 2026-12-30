@@ -38,7 +38,6 @@ The following dependencies are required by the current CMake build. Development 
 | C and C++20 toolchain | Bundled C sources and coroutine-based C++ engine; Clang is the current development toolchain |
 | mold | Linker selected by CMake |
 | [D++ (DPP)](https://github.com/brainboxdotcc/DPP) | Discord API, built with coroutine support (`DPP_CORO=ON`) |
-| MySQL 8.x client library (`mysqlclient`) | Database access |
 | OpenSSL (`ssl`, `crypto`) | TLS and cryptography |
 | fmt and spdlog | Formatting and logging; spdlog must use a compatible external fmt library |
 | zlib | Compression |
@@ -53,7 +52,7 @@ Duktape is bundled in `src/js` and compiled as part of the engine; a separate Du
 
 The current build expects JsonCpp headers under `/usr/include/jsoncpp` and searches `/usr/local/lib` for libraries. The post-build script `sentry-symbols.sh` uploads debug symbols using `sentry-cli` on the production host; other hosts skip this upload. The example launch command below uses GNU Screen, which is not a compilation dependency.
 
-A compatible MySQL 8.x server supporting `JSON_TABLE()` and transactional InnoDB tables is required at runtime. The separate administration application requires its own PHP and Laravel dependencies.
+A compatible MySQL or MariaDB server supporting the SQL used by the engine, including `JSON_TABLE()` and transactional InnoDB tables, is required at runtime, accessible over its Unix socket or via TCP. The engine implements the MySQL wire protocol itself; Connector/C is not needed. The separate administration application requires its own PHP and Laravel dependencies.
 
 ## Database migrations and generated resources
 
@@ -99,7 +98,8 @@ __NOTE__: It is __EXTREMELY IMPORTANT__ to create secure IV/key values for the e
 		"username": "mysql username",
 		"password": "mysql password",
 		"database": "mysql database",
-		"port": 3306
+		"port": 3306,
+		"socket": ""
 	},
 	"encryption": {
 		"iv": "16 character AES256 IV",

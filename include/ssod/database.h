@@ -27,7 +27,7 @@
 
 /**
  * @brief Database abstraction layer
- * Abstracts mysql C connector, supporting prepared statements and caching.
+ * Non-blocking MySQL client, using the D++ socket engine and server-side prepared statements.
  */
 namespace db {
 
@@ -188,66 +188,31 @@ namespace db {
 	void init (dpp::cluster& bot);
 
 	/**
-	 * @brief Connect to database and set options
-	 * 
-	 * @param host Database hostname
-	 * @param user Database username
-	 * @param pass Database password
-	 * @param db Database schema name
-	 * @param port Database port number
-	 * @param socket unix socket path
-	 * @return True if the database connection succeeded
-	 * 
-	 * @note Unix socket and port number are mutually exclusive. If you set socket to a non-empty string,
-	 * you should set port to 0 and host to `localhost`. This is a special value in the mysql client and
-	 * causes a unix socket connection to occur. If you do not want to use unix sockets, keep the value
-	 * as an empty string.
-	 */
-	bool connect(const std::string &host, const std::string &user, const std::string &pass, const std::string &db, int port = 3306, const std::string& socket = "");
-
-	/**
 	 * @brief Disconnect from database and free query cache
 	 * 
-	 * @return true on successful disconnection
+	 * @note Disconnection is scheduled on the D++ socket engine.
+	 * @return true once disconnection has been requested
 	 */
 	bool close();
 
 	/**
-	 * @brief Run a mysql query, with automatic escaping of parameters to prevent SQL injection.
-	 * 
-	 * @param format Format string, where each parameter should be indicated by a ? symbol
-	 * @param parameters Parameters to prepare into the query in place of the ?'s
-	 * @return result set
-	 * 
-	 * The parameters given should be a vector of strings. You can instantiate this using "{}".
-	 * The queries are cached as prepared statements and therefore do not need quote symbols
-	 * to be placed around parameters in the query. These will be automatically added if required.
-	 * 
-	 * @deprecated Use db::co_query() or db::query_callback() instead
-	 *
-	 * For example:
-	 * 
-	 * ```cpp
-	 * 	db::query("UPDATE foo SET bar = ? WHERE id = ?", { "baz", 3 });
-	 * ```
+	 * @brief Submit a prepared query to the D++ socket engine.
+	 * @param format SQL statement with ? placeholders
+	 * @param parameters Bound query parameters
+	 * @param callback Invoked on the D++ thread pool with the completed result
 	 */
-	[[deprecated("Use db::co_query() or db::query_callback() instead")]]
-	resultset query(const std::string &format, const paramlist &parameters = {});
-
-#ifdef DPP_CORO
-
 	void query_callback(const std::string& format, const paramlist& parameters, const std::function<void(const resultset)>& callback);
 
 	/**
-	 * @brief Run a mysql query, with automatic escaping of parameters to prevent SQL injection.
-	 * This is the coroutine asynchronous version of db::query. It will complete its dpp::async
-	 * once the query has finished without blocking, by means of a separate thread.
+	 * @brief Execute a server-side prepared statement asynchronously with bound parameters.
+	 * Completes its dpp::async on the D++ thread pool once the socket engine
+	 * has received the full query result.
 	 *
 	 * @param format Format string, where each parameter should be indicated by a ? symbol
 	 * @param parameters Parameters to prepare into the query in place of the ?'s
 	 * @return dpp::async which you can co_await to get the result set.
 	 *
-	 * The parameters given should be a vector of strings. You can instantiate this using "{}".
+	 * The parameters given are a vector of supported parameter types. You can instantiate this using "{}".
 	 * The queries are cached as prepared statements and therefore do not need quote symbols
 	 * to be placed around parameters in the query. These will be automatically added if required.
 	 *
@@ -258,32 +223,6 @@ namespace db {
 	 * ```
 	 */
 	dpp::async<resultset> co_query(const std::string &format, const paramlist &parameters = {});
-#endif
-	/**
-	 * @brief Run a mysql query, with automatic escaping of parameters to prevent SQL injection.
-	 * 
-	 * @param format Format string, where each parameter should be indicated by a ? symbol
-	 * @param parameters Parameters to prepare into the query in place of the ?'s
-	 * @param lifetime How long to cache this query's resultset in memory for
-	 * @return result set
-	 *
-	 * @note If the query is already cached in memory, the cached resultset will be returned instead
-	 * of querying the database.
-	 *
-	 * @deprecated Use db::co_query() or db::query_callback() instead
-	 * 
-	 * The parameters given should be a vector of strings. You can instantiate this using "{}".
-	 * The queries are cached as prepared statements and therefore do not need quote symbols
-	 * to be placed around parameters in the query. These will be automatically added if required.
-	 * 
-	 * For example:
-	 * 
-	 * ```cpp
-	 * 	db::query("UPDATE foo SET bar = ? WHERE id = ?", { "baz", 3 });
-	 * ```
-	 */
-	[[deprecated("Use db::co_query() or db::query_callback() instead")]]
-	resultset query(const std::string &format, const paramlist &parameters, double lifetime);
 
 	/**
 	 * @brief Returns the size of the query cache
