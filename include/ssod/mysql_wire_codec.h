@@ -172,13 +172,13 @@ struct reader {
 	 * @param n Integer width in bytes, from one to eight
 	 * @return Decoded integer
 	 */
-	uint64_t le(size_t n);
+	uint64_t read_le(size_t n);
 
 	/**
 	 * @brief Read a single unsigned byte
 	 * @return Decoded byte
 	 */
-	uint8_t byte();
+	uint8_t read_byte();
 
 	/**
 	 * @brief Decode a MySQL length-encoded integer whose prefix has been read
@@ -198,19 +198,19 @@ struct reader {
 	 * @param first Initial byte of the encoded string length
 	 * @return View of the string, including any embedded NUL bytes
 	 */
-	std::string_view string(uint8_t first);
+	std::string_view read_string(uint8_t first);
 
 	/**
 	 * @brief Read a length-encoded string
 	 * @return View of the string
 	 */
-	std::string_view string();
+	std::string_view read_string();
 
 	/**
 	 * @brief Read a NUL-terminated string, consuming its terminator
 	 * @return View of the string without the terminator
 	 */
-	std::string_view nul();
+	std::string_view read_null_terminated_string();
 
 	/**
 	 * @brief Verify that the entire expected payload has been consumed

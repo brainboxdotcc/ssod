@@ -75,7 +75,7 @@ std::string_view reader::take(size_t n) {
 	return v;
 }
 
-uint64_t reader::le(size_t n) {
+uint64_t reader::read_le(size_t n) {
 	uint64_t v = 0;
 	auto bytes = take(n);
 	for (size_t i = 0; i < n; ++i) {
@@ -84,18 +84,18 @@ uint64_t reader::le(size_t n) {
 	return v;
 }
 
-uint8_t reader::byte() {
-	return le(1);
+uint8_t reader::read_byte() {
+	return read_le(1);
 }
 
 uint64_t reader::length(uint8_t first) {
 	switch (first) {
 	       case LENENC_UINT16:
-		      return le(2);
+		      return read_le(2);
 	       case LENENC_UINT24:
-		      return le(3);
+		      return read_le(3);
 	       case LENENC_UINT64:
-		      return le(8);
+		      return read_le(8);
 	       case LENENC_NULL:
 	       case LENENC_INVALID:
 		      throw protocol_error("Invalid MySQL length");
@@ -105,10 +105,10 @@ uint64_t reader::length(uint8_t first) {
 }
 
 uint64_t reader::length() {
-	return length(byte());
+	return length(read_byte());
 }
 
-std::string_view reader::string(uint8_t first) {
+std::string_view reader::read_string(uint8_t first) {
 	auto n = length(first);
 	if (n > data.size()) {
 	       throw protocol_error("Truncated MySQL string");
@@ -116,11 +116,11 @@ std::string_view reader::string(uint8_t first) {
 	return take(static_cast<size_t>(n));
 }
 
-std::string_view reader::string() {
-	return string(byte());
+std::string_view reader::read_string() {
+	return read_string(read_byte());
 }
 
-std::string_view reader::nul() {
+std::string_view reader::read_null_terminated_string() {
 	auto n = data.find('\0');
 	if (n == data.npos) {
 	       throw protocol_error("Missing MySQL string terminator");
@@ -184,11 +184,11 @@ void framing::receive(std::string_view bytes, const std::function<bool(std::stri
 	input.append(bytes);
 	while (input.size() - offset >= PACKET_HEADER_SIZE) {
 	       reader header{std::string_view(input).substr(offset, PACKET_HEADER_SIZE)};
-	       size_t n = header.le(3);
+	       size_t n = header.read_le(3);
 	       if (input.size() - offset - PACKET_HEADER_SIZE < n) {
 		      break;
 	       }
-	       if (header.byte() != sequence++) {
+	       if (header.read_byte() != sequence++) {
 		      throw protocol_error("MySQL packet sequence mismatch");
 	       }
 	       if (n > message_limit - fragments.size()) {
@@ -280,19 +280,19 @@ std::string encrypt_password(std::string_view password, std::string_view salt, s
 
 greeting handshake(std::string_view packet) {
 	reader r{packet};
-	if (r.byte() != PROTOCOL_VERSION) {
+	if (r.read_byte() != PROTOCOL_VERSION) {
 	       throw protocol_error("Unsupported MySQL protocol version");
 	}
-	auto version = r.nul();
+	auto version = r.read_null_terminated_string();
 	r.take(4);
 	greeting g;
 	g.mariadb = version.find("MariaDB") != version.npos;
 	g.salt = r.take(8);
 	r.take(1);
-	g.flags = r.le(2);
+	g.flags = r.read_le(2);
 	r.take(3);
-	g.flags |= static_cast<uint32_t>(r.le(2)) << 16;
-	auto auth_length = r.byte();
+	g.flags |= static_cast<uint32_t>(r.read_le(2)) << 16;
+	auto auth_length = r.read_byte();
 	r.take(GREETING_RESERVED_SIZE);
 	if ((g.flags & required_capabilities) != required_capabilities || auth_length < AUTH_CHALLENGE_SIZE) {
 	       throw protocol_error("Required MySQL capabilities unavailable");
@@ -331,7 +331,7 @@ std::string login(const greeting& g, std::string_view user, std::string_view pas
 
 std::string server_error(reader r) {
 	r.take(1);
-	auto code = r.le(2);
+	auto code = r.read_le(2);
 	if (!r.data.empty() && r.data.front() == '#') {
 	       r.take(SQLSTATE_FIELD_SIZE); // SQLSTATE
 	}
@@ -339,13 +339,13 @@ std::string server_error(reader r) {
 }
 
 status_packet ok(reader r) {
-	if (r.byte() != PACKET_OK) {
+	if (r.read_byte() != PACKET_OK) {
 	       throw protocol_error("Expected MySQL OK packet");
 	}
 	status_packet s;
 	s.affected = r.length();
 	s.insert_id = r.length();
-	s.status = r.le(2);
+	s.status = r.read_le(2);
 	r.take(2); // warnings
 	return s;
 }
@@ -359,24 +359,24 @@ uint16_t eof_status(reader r) {
 	       throw protocol_error("Expected MySQL EOF packet");
 	}
 	r.take(3);
-	return r.le(2);
+	return r.read_le(2);
 }
 
 column read_column(reader r) {
 	for (int i = 0; i < 4; ++i) {
-	       r.string();
+	       r.read_string();
 	}
 	column c;
-	c.name = r.string();
-	r.string();
+	c.name = r.read_string();
+	r.read_string();
 	if (r.length() != COLUMN_FIXED_FIELDS_SIZE) {
 	       throw protocol_error("Invalid MySQL column definition");
 	}
 	r.take(2);
-	c.width = r.le(4);
-	c.type = r.byte();
-	c.flags = r.le(2);
-	c.decimals = r.byte();
+	c.width = r.read_le(4);
+	c.type = r.read_byte();
+	c.flags = r.read_le(2);
+	c.decimals = r.read_byte();
 	r.take(2);
 	r.end();
 	return c;
@@ -406,7 +406,7 @@ static std::string floating(T v, unsigned decimals) {
  * @return Formatted temporal value
  */
 static std::string temporal(reader& r, const column& c) {
-	auto n = r.byte();
+	auto n = r.read_byte();
 	reader t{r.take(n)};
 	unsigned year = 0;
 	unsigned month = 0;
@@ -423,16 +423,16 @@ static std::string temporal(reader& r, const column& c) {
 		      throw protocol_error("Invalid MySQL TIME value");
 	       }
 	       if (n) {
-		      negative = t.byte() != 0;
-		      auto days = t.le(4);
+		      negative = t.read_byte() != 0;
+		      auto days = t.read_le(4);
 		      if (days > MAX_TIME_DAYS) {
 			     throw protocol_error("Invalid MySQL TIME days");
 		      }
-		      hour = static_cast<unsigned>(days * 24 + t.byte());
-		      minute = t.byte();
-		      second = t.byte();
+		      hour = static_cast<unsigned>(days * 24 + t.read_byte());
+		      minute = t.read_byte();
+		      second = t.read_byte();
 		      if (n == TIME_FRACTIONAL_PAYLOAD_SIZE) {
-			     micro = t.le(4);
+			     micro = t.read_le(4);
 		      }
 	       }
 	} else {
@@ -440,16 +440,16 @@ static std::string temporal(reader& r, const column& c) {
 		      throw protocol_error("Invalid MySQL date/time value");
 	       }
 	       if (n) {
-		      year = t.le(2);
-		      month = t.byte();
-		      day = t.byte();
+		      year = t.read_le(2);
+		      month = t.read_byte();
+		      day = t.read_byte();
 		      if (n >= DATETIME_PAYLOAD_SIZE) {
-			     hour = t.byte();
-			     minute = t.byte();
-			     second = t.byte();
+			     hour = t.read_byte();
+			     minute = t.read_byte();
+			     second = t.read_byte();
 		      }
 		      if (n == DATETIME_FRACTIONAL_PAYLOAD_SIZE) {
-			     micro = t.le(4);
+			     micro = t.read_le(4);
 		      }
 	       }
 	}
@@ -482,27 +482,27 @@ static std::string binary_value(reader& r, const column& c) {
 	bool u = c.flags & unsigned_flag;
 	switch (c.type) {
 	       case MYSQL_TYPE_TINY: {
-		      auto v = static_cast<uint8_t>(r.le(1));
+		      auto v = static_cast<uint8_t>(r.read_le(1));
 		      return u ? std::to_string(v) : std::to_string(std::bit_cast<int8_t>(v));
 	       }
 	       case MYSQL_TYPE_SHORT:
 	       case MYSQL_TYPE_YEAR: {
-		      auto v = static_cast<uint16_t>(r.le(2));
+		      auto v = static_cast<uint16_t>(r.read_le(2));
 		      return u || c.type == MYSQL_TYPE_YEAR ? std::to_string(v) : std::to_string(std::bit_cast<int16_t>(v));
 	       }
 	       case MYSQL_TYPE_LONG:
 	       case MYSQL_TYPE_INT24: {
-		      auto v = static_cast<uint32_t>(r.le(4));
+		      auto v = static_cast<uint32_t>(r.read_le(4));
 		      return u ? std::to_string(v) : std::to_string(std::bit_cast<int32_t>(v));
 	       }
 	       case MYSQL_TYPE_LONGLONG: {
-		      auto v = r.le(8);
+		      auto v = r.read_le(8);
 		      return u ? std::to_string(v) : std::to_string(std::bit_cast<int64_t>(v));
 	       }
 	       case MYSQL_TYPE_FLOAT:
-		      return floating(std::bit_cast<float>(static_cast<uint32_t>(r.le(4))), c.decimals);
+		      return floating(std::bit_cast<float>(static_cast<uint32_t>(r.read_le(4))), c.decimals);
 	       case MYSQL_TYPE_DOUBLE:
-		      return floating(std::bit_cast<double>(r.le(8)), c.decimals);
+		      return floating(std::bit_cast<double>(r.read_le(8)), c.decimals);
 	       case MYSQL_TYPE_NULL:
 		      return {};
 	       case MYSQL_TYPE_TIMESTAMP:
@@ -525,7 +525,7 @@ static std::string binary_value(reader& r, const column& c) {
 	       case MYSQL_TYPE_VAR_STRING:
 	       case MYSQL_TYPE_STRING:
 	       case MYSQL_TYPE_GEOMETRY:
-		      return std::string(r.string());
+		      return std::string(r.read_string());
 	       default:
 		      throw protocol_error("Unsupported MySQL column type " + std::to_string(c.type));
 	}
@@ -533,7 +533,7 @@ static std::string binary_value(reader& r, const column& c) {
 
 void read_row(reader r, const std::vector<column>& columns, bool binary, const std::function<void(const column&, std::string)>& field) {
 	if (binary) {
-	       if (r.byte() != BINARY_ROW_HEADER) {
+	       if (r.read_byte() != BINARY_ROW_HEADER) {
 		      throw protocol_error("Invalid MySQL binary row");
 	       }
 	       auto bitmap = r.take((columns.size() + BINARY_NULL_BITMAP_OFFSET + 7) / 8);
@@ -543,8 +543,8 @@ void read_row(reader r, const std::vector<column>& columns, bool binary, const s
 	       }
 	} else {
 	       for (const auto& c : columns) {
-		      auto first = r.byte();
-		      field(c, first == LENENC_NULL ? std::string{} : std::string(r.string(first)));
+		      auto first = r.read_byte();
+		      field(c, first == LENENC_NULL ? std::string{} : std::string(r.read_string(first)));
 	       }
 	}
 	r.end();

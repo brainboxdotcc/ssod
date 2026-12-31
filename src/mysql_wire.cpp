@@ -497,35 +497,31 @@ void pool::complete(request q, resultset result) const {
 		bot.log(dpp::ll_error, result.error + " (query: " + q.sql + ")");
 	}
 	if (q.callback) {
-	       bot.queue_work(0, [&bot = bot, cb = std::move(q.callback), result = std::move(result)]() {
+		bot.queue_work(0, [&bot = bot, cb = std::move(q.callback), result = std::move(result)]() {
 		      try {
 			     cb(result);
 		      } catch (const std::exception& e) {
 			     bot.log(dpp::ll_warning, "Exception in SQL query callback: " + std::string(e.what()));
 		      }
-	       });
+		});
 	}
 }
 
 void pool::finish(connection& c, std::string error) const {
 	if (!c.active) {
-	       throw protocol_error("Unexpected MySQL response without an active query");
+		throw protocol_error("Unexpected MySQL response without an active query");
 	}
 	auto q = std::move(*c.active);
 	c.active.reset();
 	if (!error.empty()) {
-	       c.result = {};
-	       c.result.error = std::move(error);
+		c.result = {};
+		c.result.error = std::move(error);
 	}
 	if (!c.binary && !c.had_rows && c.result.error.empty()) {
-	       c.result.error = "CHECKSUM TABLE returned no result set";
+		c.result.error = "CHECKSUM TABLE returned no result set";
 	}
 	if (dpp::utility::time_f() - c.started > slow_query_threshold) {
-	       try {
-		      bot.log(dpp::ll_warning, "Query took > 0.75 seconds: " + q.sql);
-	       } catch (...) {
-		      reactor_error("Exception logging slow SQL query");
-	       }
+		bot.log(dpp::ll_warning, "Query took > 0.75 seconds: " + q.sql);
 	}
 	c.state = phase::idle;
 	complete(std::move(q), std::move(c.result));
@@ -540,40 +536,28 @@ void pool::reactor_error(std::string_view error) const noexcept {
 
 void pool::disconnect(connection& c, std::string_view error) noexcept {
 	if (c.state == phase::disconnected) {
-	       return;
+		return;
 	}
 	// Retire the transport before attempting to report the failure.
 	statements -= c.statements.size();
 	if (c.fd >= 0) {
-	       try {
-		      bot.socketengine->delete_socket(c.fd);
-	       } catch (const std::exception& e) {
-		      reactor_error(e.what());
-	       } catch (...) {
-		      reactor_error("Unknown exception deregistering MySQL socket");
-	       }
-	       ::shutdown(c.fd, SHUT_RDWR);
-	       // Keep the descriptor reserved until the current engine event
-	       // batch has finished. Otherwise a stale event could hit a new socket.
-	       retired.push_back(c.fd);
-	       c.fd = -1;
+		bot.socketengine->delete_socket(c.fd);
+		::shutdown(c.fd, SHUT_RDWR);
+		// Keep the descriptor reserved until the current engine event
+		// batch has finished. Otherwise a stale event could hit a new socket.
+		retired.push_back(c.fd);
+		c.fd = -1;
 	}
 	reactor_error(error);
-	try {
-	       if (c.active) {
-		      // A ping has no side effects. Everything else fails rather than
-		      // replaying an INSERT/UPDATE whose outcome might be unknown.
-		      if (c.state == phase::ping && !stopping) {
-			     pending.emplace_front(std::move(*c.active));
-			     c.active.reset();
-		      } else {
-			     finish(c, std::string(error));
-		      }
-	       }
-	} catch (const std::exception& e) {
-	       reactor_error(e.what());
-	} catch (...) {
-	       reactor_error("Unknown exception completing a failed MySQL query");
+	if (c.active) {
+	      // A ping has no side effects. Everything else fails rather than
+	      // replaying an INSERT/UPDATE whose outcome might be unknown.
+	      if (c.state == phase::ping && !stopping) {
+		     pending.emplace_front(std::move(*c.active));
+		     c.active.reset();
+	      } else {
+		     finish(c, std::string(error));
+	      }
 	}
 	c = {};
 	c.reconnect_at = now() + reconnect_delay;
@@ -582,25 +566,25 @@ void pool::disconnect(connection& c, std::string_view error) noexcept {
 void pool::flush(connection& c) const {
 	size_t budget = io_budget;
 	while (c.sent < c.output.size() && budget) {
-	       ssize_t n = ::send(c.fd, c.output.data() + c.sent, std::min(c.output.size() - c.sent, budget), MSG_NOSIGNAL);
-	       if (n > 0) {
+		ssize_t n = ::send(c.fd, c.output.data() + c.sent, std::min(c.output.size() - c.sent, budget), MSG_NOSIGNAL);
+		if (n > 0) {
 		      c.sent += static_cast<size_t>(n);
 		      budget -= static_cast<size_t>(n);
 		      c.deadline = now() + io_timeout;
-	       } else if (n < 0 && errno == EINTR) {
+		} else if (n < 0 && errno == EINTR) {
 		      continue;
-	       } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 		      c.arm_write = true;
 		      wake();
 		      return;
-	       } else {
+		} else {
 		      throw protocol_error("MySQL socket write failed");
-	       }
+		}
 	}
 	if (c.sent < c.output.size()) {
-	       c.arm_write = true;
-	       wake();
-	       return;
+		c.arm_write = true;
+		wake();
+		return;
 	}
 	c.output.clear();
 	c.sent = 0;
@@ -609,10 +593,10 @@ void pool::flush(connection& c) const {
 
 void pool::send(connection& c, std::string_view message, bool command) const {
 	if (!c.output.empty()) {
-	       throw protocol_error("Overlapping MySQL commands");
+		throw protocol_error("Overlapping MySQL commands");
 	}
 	if (command) {
-	       c.wire.sequence = 0;
+		c.wire.sequence = 0;
 	}
 	c.output = c.wire.encode(message);
 	c.deadline = now() + io_timeout;
@@ -621,20 +605,20 @@ void pool::send(connection& c, std::string_view message, bool command) const {
 
 void pool::execute_statement(connection& c, const statement& st) const {
 	if (c.active->parameters.size() != st.parameters) {
-	       finish(c, "Incorrect number of parameters: " + c.active->sql + " (" + std::to_string(c.active->parameters.size()) + " vs " + std::to_string(st.parameters) + ")");
-	       return;
+		finish(c, "Incorrect number of parameters: " + c.active->sql + " (" + std::to_string(c.active->parameters.size()) + " vs " + std::to_string(st.parameters) + ")");
+		return;
 	}
 	std::vector<std::string> values;
 	values.reserve(st.parameters);
 	for (const auto& v : c.active->parameters) {
-	       std::visit([&values](const auto& value) {
+		std::visit([&values](const auto& value) {
 		      using T = std::decay_t<decltype(value)>;
 		      if constexpr (std::is_same_v<T, std::string>) {
 			     values.emplace_back(value);
 		      } else {
 			     values.emplace_back(std::to_string(value));
 		      }
-	       }, v);
+		}, v);
 	}
 	c.state = phase::result;
 	send(c, execute(st.id, values));
@@ -643,8 +627,8 @@ void pool::execute_statement(connection& c, const statement& st) const {
 void pool::prepared(connection& c) {
 	auto [it, inserted] = c.statements.emplace(c.active->sql, c.preparing);
 	if (inserted) {
-	       ++statements;
-	       bot.log(dpp::ll_debug, "SQL: New cached prepared statement: " + c.active->sql);
+		++statements;
+		bot.log(dpp::ll_debug, "SQL: New cached prepared statement: " + c.active->sql);
 	}
 	execute_statement(c, it->second);
 }
@@ -654,56 +638,56 @@ void pool::begin_query(connection& c) {
 	c.started = dpp::utility::time_f();
 	auto sql = dpp::ltrim(c.active->sql);
 	if (dpp::lowercase(sql.substr(0, sql.find_first_of(" \t\r\n"))) == "checksum") {
-	       if (!c.active->parameters.empty()) {
+		if (!c.active->parameters.empty()) {
 		      finish(c, "CHECKSUM TABLE does not accept parameters");
 		      return;
-	       }
-	       c.binary = false;
-	       c.state = phase::result;
-	       send(c, static_cast<char>(COM_QUERY) + c.active->sql);
+		}
+		c.binary = false;
+		c.state = phase::result;
+		send(c, static_cast<char>(COM_QUERY) + c.active->sql);
 	} else {
-	       c.binary = true;
-	       auto it = c.statements.find(c.active->sql);
-	       if (it != c.statements.end()) {
+		c.binary = true;
+		auto it = c.statements.find(c.active->sql);
+		if (it != c.statements.end()) {
 		      execute_statement(c, it->second);
-	       } else {
+		} else {
 		      c.state = phase::prepare;
 		      send(c, static_cast<char>(COM_STMT_PREPARE) + c.active->sql);
-	       }
+		}
 	}
 }
 
 void pool::next_result(connection& c, uint16_t status) const {
 	if (status & more_results) {
-	       c.first_result = false;
-	       c.fields.clear();
-	       c.state = phase::result;
+		c.first_result = false;
+		c.fields.clear();
+		c.state = phase::result;
 	} else {
-	       finish(c);
+		finish(c);
 	}
 }
 
 void pool::packet(connection& c, std::string_view data) {
 	reader r{data};
 	if (data.empty()) {
-	       throw protocol_error("Empty MySQL response");
+		throw protocol_error("Empty MySQL response");
 	}
 	const uint8_t first = static_cast<uint8_t>(data.front());
 
 	if (first == PACKET_ERR) {
-	       auto error = server_error(r);
-	       if (!c.active || c.state == phase::ping) {
+		auto error = server_error(r);
+		if (!c.active || c.state == phase::ping) {
 		      disconnect(c, error);
-	       } else {
+		} else {
 		      // An ERR packet terminates a server response; the session
 		      // remains usable. No need to reconnect on ordinary SQL errors.
 		      finish(c, error);
-	       }
-	       return;
+		}
+		return;
 	}
 
 	switch (c.state) {
-	       case phase::greeting: {
+		case phase::greeting: {
 		      auto g = handshake(data);
 		      c.plugin = g.plugin;
 		      c.salt = g.salt;
@@ -711,15 +695,15 @@ void pool::packet(connection& c, std::string_view data) {
 		      c.state = phase::authentication;
 		      send(c, login(g, user, password, database), false);
 		      break;
-	       }
-	       case phase::authentication:
+		}
+		case phase::authentication:
 		      if (first == PACKET_OK) {
 			     ok(r);
 			     c.state = phase::initialise;
 			     send(c, static_cast<char>(COM_QUERY) + (c.mariadb ? mariadb_init : mysql_init));
 		      } else if (first == AUTH_SWITCH_REQUEST) {
 			     r.take(1);
-			     c.plugin = r.nul();
+			     c.plugin = r.read_null_terminated_string();
 			     auto salt = r.data;
 			     if (salt.size() == AUTH_CHALLENGE_SIZE + 1 && salt.back() == '\0') {
 				    salt.remove_suffix(1);
@@ -742,30 +726,30 @@ void pool::packet(connection& c, std::string_view data) {
 			     throw protocol_error("Unsupported MySQL authentication exchange");
 		      }
 		      break;
-	       case phase::authentication_key:
-		      if (r.byte() != AUTH_MORE_DATA) {
+		case phase::authentication_key:
+		      if (r.read_byte() != AUTH_MORE_DATA) {
 			     throw protocol_error("Unexpected MySQL RSA public key response");
 		      }
 		      c.state = phase::authentication;
 		      send(c, encrypt_password(password, c.salt, r.data), false);
 		      break;
-	       case phase::initialise:
+		case phase::initialise:
 		      ok(r);
 		      c.state = phase::idle;
 		      bot.log(dpp::ll_info, "SQL: Connected to database: " + database);
 		      wake();
 		      break;
-	       case phase::ping:
+		case phase::ping:
 		      ok(r);
 		      begin_query(c);
 		      break;
-	       case phase::prepare:
-		      if (r.byte() != PACKET_OK) {
+		case phase::prepare:
+		      if (r.read_byte() != PACKET_OK) {
 			     throw protocol_error("Invalid COM_STMT_PREPARE response");
 		      }
-		      c.preparing.id = r.le(4);
-		      c.preparing.columns = r.le(2);
-		      c.preparing.parameters = r.le(2);
+		      c.preparing.id = r.read_le(4);
+		      c.preparing.columns = r.read_le(2);
+		      c.preparing.parameters = r.read_le(2);
 		      r.take(3); // reserved byte and warning count
 		      r.end();
 		      if (c.preparing.parameters) {
@@ -778,13 +762,13 @@ void pool::packet(connection& c, std::string_view data) {
 			     prepared(c);
 		      }
 		      break;
-	       case phase::prepare_parameters:
+		case phase::prepare_parameters:
 		      read_column(r);
 		      if (--c.remaining == 0) {
 			     c.state = phase::prepare_parameter_eof;
 		      }
 		      break;
-	       case phase::prepare_parameter_eof:
+		case phase::prepare_parameter_eof:
 		      eof_status(r);
 		      if (c.preparing.columns) {
 			     c.remaining = c.preparing.columns;
@@ -793,17 +777,17 @@ void pool::packet(connection& c, std::string_view data) {
 			     prepared(c);
 		      }
 		      break;
-	       case phase::prepare_columns:
+		case phase::prepare_columns:
 		      read_column(r);
 		      if (--c.remaining == 0) {
 			     c.state = phase::prepare_column_eof;
 		      }
 		      break;
-	       case phase::prepare_column_eof:
+		case phase::prepare_column_eof:
 		      eof_status(r);
 		      prepared(c);
 		      break;
-	       case phase::result:
+		case phase::result:
 		      if (first == PACKET_OK) {
 			     auto s = ok(r);
 			     if (c.first_result) {
@@ -826,17 +810,17 @@ void pool::packet(connection& c, std::string_view data) {
 			     }
 		      }
 		      break;
-	       case phase::columns:
+		case phase::columns:
 		      c.fields.emplace_back(read_column(r));
 		      if (--c.remaining == 0) {
 			     c.state = phase::column_eof;
 		      }
 		      break;
-	       case phase::column_eof:
+		case phase::column_eof:
 		      eof_status(r);
 		      c.state = phase::rows;
 		      break;
-	       case phase::rows:
+		case phase::rows:
 		      if (eof(data)) {
 			     next_result(c, eof_status(r));
 		      } else {
@@ -851,20 +835,20 @@ void pool::packet(connection& c, std::string_view data) {
 			     }
 		      }
 		      break;
-	       default:
+		default:
 		      throw protocol_error("Unexpected MySQL packet");
 	}
 }
 
 void pool::readable(connection& c, bool drain) {
 	if (c.state == phase::disconnected) {
-	       return;
+		return;
 	}
 	c.read_again = false;
 	try {
-	       char buffer[read_buffer_size];
-	       size_t received = 0;
-	       for (;;) {
+		char buffer[read_buffer_size];
+		size_t received = 0;
+		for (;;) {
 		      ssize_t n = ::recv(c.fd, buffer, sizeof(buffer), 0);
 		      if (n > 0) {
 			     c.deadline = now() + io_timeout;
@@ -892,186 +876,159 @@ void pool::readable(connection& c, bool drain) {
 		      } else {
 			     throw protocol_error(std::string("MySQL socket read failed: ") + std::strerror(errno));
 		      }
-	       }
+		}
 	} catch (const std::exception& e) {
-	       disconnect(c, e.what());
-	} catch (...) {
-	       disconnect(c, "Unknown exception reading MySQL socket");
+		disconnect(c, e.what());
 	}
 }
 
 void pool::writable(connection& c) {
 	if (c.state == phase::disconnected) {
-	       return;
+		return;
 	}
-	try {
-	       if (c.state == phase::connecting) {
-		      int error{};
-		      socklen_t len = sizeof(error);
-		      if (getsockopt(c.fd, SOL_SOCKET, SO_ERROR, &error, &len) < 0 || error) {
-			     throw protocol_error("MySQL socket connect failed");
-		      }
-		      c.state = phase::greeting;
-	       }
-	       flush(c);
-	} catch (const std::exception& e) {
-	       disconnect(c, e.what());
-	} catch (...) {
-	       disconnect(c, "Unknown exception writing MySQL socket");
+	if (c.state == phase::connecting) {
+		int error{};
+		socklen_t len = sizeof(error);
+		if (getsockopt(c.fd, SOL_SOCKET, SO_ERROR, &error, &len) < 0 || error) {
+			disconnect(c, "MySQL socket connect failed");
+			return;
+		}
+		c.state = phase::greeting;
 	}
+	flush(c);
 }
 
-void pool::connect(connection& c) try {
+void pool::connect(connection& c) {
 	c.reconnect_at = now() + reconnect_delay;
 	const auto& address = addresses[next_address++ % addresses.size()];
 	int fd = ::socket(address.address.ss_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 	if (fd < 0) {
-	       bot.log(dpp::ll_error, "SQL: Cannot create MySQL socket");
-	       return;
+		bot.log(dpp::ll_error, "SQL: Cannot create MySQL socket");
+		return;
 	}
 	int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&address.address), address.length);
 	if (rc < 0 && errno != EINPROGRESS) {
-	       int error = errno;
-	       ::close(fd);
-	       bot.log(dpp::ll_error, "SQL: MySQL socket connect failed: " + std::string(std::strerror(error)));
-	       return;
+		int error = errno;
+		::close(fd);
+		bot.log(dpp::ll_error, "SQL: MySQL socket connect failed: " + std::string(std::strerror(error)));
+		return;
 	}
 	c.fd = fd;
 	c.state = rc == 0 ? phase::greeting : phase::connecting;
 	c.deadline = now() + io_timeout;
 	uint8_t flags = dpp::WANT_READ | dpp::WANT_ERROR;
 	if (rc < 0) {
-	       flags |= dpp::WANT_WRITE;
+		flags |= dpp::WANT_WRITE;
 	}
-	if (!bot.socketengine->register_socket(dpp::socket_events(fd, flags,
-	       [this, &c](dpp::socket, const dpp::socket_events&) {
-		      readable(c);
-	       },
-	       [this, &c](dpp::socket, const dpp::socket_events&) {
-		      writable(c);
-	       },
-	       [this, &c](dpp::socket, const dpp::socket_events&, int) {
-		      // D++ reports HUP before READ. Consume any final response first.
-		      readable(c, true);
-		      disconnect(c, "MySQL socket disconnected");
-	       }))) {
-	       disconnect(c, "Cannot register MySQL socket with D++");
-	}
-} catch (const std::exception& e) {
-	if (c.state == phase::disconnected) {
-	       reactor_error(e.what());
-	} else {
-	       disconnect(c, e.what());
-	}
-} catch (...) {
-	if (c.state == phase::disconnected) {
-	       reactor_error("Unknown exception connecting MySQL socket");
-	} else {
-	       disconnect(c, "Unknown exception connecting MySQL socket");
+	dpp::socket_events events(
+		fd, flags,
+		[this, &c](dpp::socket, const dpp::socket_events&) { readable(c); },
+		[this, &c](dpp::socket, const dpp::socket_events&) { writable(c); },
+		[this, &c](dpp::socket, const dpp::socket_events&, int) {
+			readable(c, true);
+			disconnect(c, "MySQL socket disconnected");
+		}
+	);
+	if (!bot.socketengine->register_socket(events)) {
+		disconnect(c, "Cannot register MySQL socket with D++");
 	}
 }
 
 void pool::drain_inbox() {
 	std::deque<request> incoming;
 	{
-	       std::lock_guard lock(inbox_mutex);
-	       incoming.swap(inbox);
+		std::lock_guard lock(inbox_mutex);
+		incoming.swap(inbox);
 	}
 	while (!incoming.empty()) {
-	       pending.emplace_back(std::move(incoming.front()));
-	       incoming.pop_front();
+		pending.emplace_back(std::move(incoming.front()));
+		incoming.pop_front();
 	}
 }
 
-void pool::dispatch() try {
-	drain_inbox();
-	if (stopping) {
-	       shutdown();
-	       return;
+void pool::dispatch() {
+	try {
+		drain_inbox();
+		if (stopping) {
+			shutdown();
+			return;
+		}
+		for (auto& c : connections) {
+			if (c.read_again) {
+				readable(c);
+			}
+		}
+		const size_t start = next++ % connections.size();
+		for (size_t i = 0; i < connections.size(); ++i) {
+			auto& c = connections[(start + i) % connections.size()];
+			if (c.state == phase::idle && !pending.empty()) {
+				c.active.emplace(std::move(pending.front()));
+				pending.pop_front();
+				c.result = {};
+				c.first_result = true;
+				c.had_rows = false;
+				c.started = dpp::utility::time_f();
+				c.state = phase::ping;
+				try {
+					send(c, std::string(1, static_cast<char>(COM_PING)));
+				} catch (const std::exception& e) {
+					disconnect(c, e.what());
+				} catch (...) {
+					disconnect(c, "Unknown exception dispatching MySQL query");
+				}
+			}
+		}
+		// Do this outside the individual socket callbacks: D++ updates its
+		// stored std::function objects when changing the requested flags.
+		for (auto& c : connections) {
+			if (c.arm_write && c.fd >= 0) {
+				c.arm_write = false;
+				bot.socketengine->inplace_modify_fd(c.fd, dpp::WANT_WRITE);
+			}
+		}
+	} catch (const std::exception& e) {
+		reactor_error(e.what());
 	}
-	for (auto& c : connections) {
-	       if (c.read_again) {
-		      readable(c);
-	       }
-	}
-	const size_t start = next++ % connections.size();
-	for (size_t i = 0; i < connections.size(); ++i) {
-	       auto& c = connections[(start + i) % connections.size()];
-	       if (c.state == phase::idle && !pending.empty()) {
-		      c.active.emplace(std::move(pending.front()));
-		      pending.pop_front();
-		      c.result = {};
-		      c.first_result = true;
-		      c.had_rows = false;
-		      c.started = dpp::utility::time_f();
-		      c.state = phase::ping;
-		      try {
-			     send(c, std::string(1, static_cast<char>(COM_PING)));
-		      } catch (const std::exception& e) {
-			     disconnect(c, e.what());
-		      } catch (...) {
-			     disconnect(c, "Unknown exception dispatching MySQL query");
-		      }
-	       }
-	}
-	// Do this outside the individual socket callbacks: D++ updates its
-	// stored std::function objects when changing the requested flags.
-	for (auto& c : connections) {
-	       if (c.arm_write && c.fd >= 0) {
-		      c.arm_write = false;
-		      try {
-			     bot.socketengine->inplace_modify_fd(c.fd, dpp::WANT_WRITE);
-		      } catch (const std::exception& e) {
-			     disconnect(c, e.what());
-		      } catch (...) {
-			     disconnect(c, "Unknown exception arming MySQL socket");
-		      }
-	       }
-	}
-} catch (const std::exception& e) {
-	reactor_error(e.what());
-} catch (...) {
-	reactor_error("Unknown exception dispatching MySQL requests");
 }
 
-void pool::tick() try {
-	for (auto fd : retired) {
-	       ::close(fd);
+void pool::tick() {
+	try {
+		for (auto fd : retired) {
+			::close(fd);
+		}
+		retired.clear();
+		if (!stopping) {
+			for (auto& c : connections) {
+				if (c.state == phase::disconnected) {
+					if (c.reconnect_at <= now()) {
+						connect(c);
+					}
+				} else if (c.state != phase::idle && c.deadline <= now()) {
+					disconnect(c, "MySQL transport timeout");
+				}
+			}
+		}
+		dispatch();
+	} catch (const std::exception& e) {
+		reactor_error(e.what());
 	}
-	retired.clear();
-	if (!stopping) {
-	       for (auto& c : connections) {
-		      if (c.state == phase::disconnected) {
-			     if (c.reconnect_at <= now()) {
-				    connect(c);
-			     }
-		      } else if (c.state != phase::idle && c.deadline <= now()) {
-			     disconnect(c, "MySQL transport timeout");
-		      }
-	       }
-	}
-	dispatch();
-} catch (const std::exception& e) {
-	reactor_error(e.what());
-} catch (...) {
-	reactor_error("Unknown exception in MySQL maintenance timer");
 }
 
 void pool::shutdown() {
 	if (!stopped) {
-	       stopped = true;
-	       for (auto& c : connections) {
+		stopped = true;
+		for (auto& c : connections) {
 		      disconnect(c, "MySQL connection pool closed");
-	       }
+		}
 	}
 	// stop() and submit() share the inbox lock. Collect anything submitted
 	// between the first drain and the stop request.
 	drain_inbox();
 	while (!pending.empty()) {
-	       resultset result;
-	       result.error = "MySQL connection pool closed";
-	       complete(std::move(pending.front()), std::move(result));
-	       pending.pop_front();
+		resultset result;
+		result.error = "MySQL connection pool closed";
+		complete(std::move(pending.front()), std::move(result));
+		pending.pop_front();
 	}
 }
 
@@ -1083,67 +1040,67 @@ pool::pool(dpp::cluster& bot, size_t count, const std::string& user, const std::
 pool::~pool() {
 	// The cluster has stopped its engine by process teardown.
 	for (auto& c : connections) {
-	       if (c.fd >= 0) {
+		if (c.fd >= 0) {
 		      ::close(c.fd);
-	       }
+		}
 	}
 	for (auto fd : retired) {
-	       ::close(fd);
+		::close(fd);
 	}
 	if (wake_fd >= 0) {
-	       ::close(wake_fd);
+		::close(wake_fd);
 	}
 }
 
 bool pool::start(const std::string& host, int port) {
 	if (connections.empty()) {
-	       return false;
+		return false;
 	}
 	if (!socket_path.empty()) {
-	       sockaddr_un address{};
-	       if (socket_path.size() >= sizeof(address.sun_path) || socket_path.find('\0') != std::string::npos) {
+		sockaddr_un address{};
+		if (socket_path.size() >= sizeof(address.sun_path) || socket_path.find('\0') != std::string::npos) {
 		      return false;
-	       }
-	       address.sun_family = AF_UNIX;
-	       std::memcpy(address.sun_path, socket_path.c_str(), socket_path.size() + 1);
-	       socket_address resolved;
-	       std::memcpy(&resolved.address, &address, sizeof(address));
-	       resolved.length = sizeof(address);
-	       addresses.emplace_back(resolved);
+		}
+		address.sun_family = AF_UNIX;
+		std::memcpy(address.sun_path, socket_path.c_str(), socket_path.size() + 1);
+		socket_address resolved;
+		std::memcpy(&resolved.address, &address, sizeof(address));
+		resolved.length = sizeof(address);
+		addresses.emplace_back(resolved);
 	} else {
-	       if (port < 0 || port > max_tcp_port || host.find('\0') != std::string::npos) {
+		if (port < 0 || port > max_tcp_port || host.find('\0') != std::string::npos) {
 		      return false;
-	       }
-	       // Resolve before bot.start(), never on the socket engine thread.
-	       addrinfo hints{};
-	       hints.ai_family = AF_UNSPEC;
-	       hints.ai_socktype = SOCK_STREAM;
-	       hints.ai_protocol = IPPROTO_TCP;
-	       addrinfo* result{};
-	       int error = getaddrinfo(host.empty() ? "localhost" : host.c_str(), std::to_string(port ? port : default_mysql_port).c_str(), &hints, &result);
-	       if (error != 0) {
+		}
+		// Resolve before bot.start(), never on the socket engine thread.
+		addrinfo hints{};
+		hints.ai_family = AF_UNSPEC;
+		hints.ai_socktype = SOCK_STREAM;
+		hints.ai_protocol = IPPROTO_TCP;
+		addrinfo* result{};
+		int error = getaddrinfo(host.empty() ? "localhost" : host.c_str(), std::to_string(port ? port : default_mysql_port).c_str(), &hints, &result);
+		if (error != 0) {
 		      bot.log(dpp::ll_error, "SQL: Cannot resolve MySQL hostname: " + std::string(gai_strerror(error)));
 		      return false;
-	       }
-	       std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> list(result, freeaddrinfo);
-	       for (auto* entry = list.get(); entry; entry = entry->ai_next) {
+		}
+		std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> list(result, freeaddrinfo);
+		for (auto* entry = list.get(); entry; entry = entry->ai_next) {
 		      if (entry->ai_addrlen <= sizeof(sockaddr_storage)) {
 			     socket_address resolved;
 			     std::memcpy(&resolved.address, entry->ai_addr, entry->ai_addrlen);
 			     resolved.length = entry->ai_addrlen;
 			     addresses.emplace_back(resolved);
 		      }
-	       }
-	       if (addresses.empty()) {
+		}
+		if (addresses.empty()) {
 		      return false;
-	       }
+		}
 	}
 	wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	if (wake_fd < 0) {
-	       return false;
+		return false;
 	}
 	if (!bot.socketengine->register_socket(dpp::socket_events(wake_fd, dpp::WANT_READ | dpp::WANT_ERROR,
-	       [this](dpp::socket, const dpp::socket_events&) {
+		[this](dpp::socket, const dpp::socket_events&) {
 		      uint64_t count;
 		      for (;;) {
 			     auto n = ::read(wake_fd, &count, sizeof(count));
@@ -1152,16 +1109,16 @@ bool pool::start(const std::string& host, int port) {
 			     }
 		      }
 		      dispatch();
-	       },
-	       {},
-	       [this](dpp::socket, const dpp::socket_events&, int) {
+		},
+		{},
+		[this](dpp::socket, const dpp::socket_events&, int) {
 		      reactor_error("MySQL eventfd error");
-	       }))) {
-	       bot.socketengine->delete_socket(wake_fd);
-	       return false;
+		}))) {
+		bot.socketengine->delete_socket(wake_fd);
+		return false;
 	}
 	bot.start_timer([this](dpp::timer) {
-	       tick();
+		tick();
 	}, maintenance_interval);
 	wake();
 	return true;
@@ -1169,12 +1126,12 @@ bool pool::start(const std::string& host, int port) {
 
 void pool::submit(request q) {
 	{
-	       std::lock_guard lock(inbox_mutex);
-	       if (!stopping) {
+		std::lock_guard lock(inbox_mutex);
+		if (!stopping) {
 		      inbox.emplace_back(std::move(q));
 		      wake();
 		      return;
-	       }
+		}
 	}
 	resultset result;
 	result.error = "MySQL connection pool closed";
@@ -1183,8 +1140,8 @@ void pool::submit(request q) {
 
 void pool::stop() {
 	{
-	       std::lock_guard lock(inbox_mutex);
-	       stopping = true;
+		std::lock_guard lock(inbox_mutex);
+		stopping = true;
 	}
 	wake();
 }
@@ -1204,11 +1161,11 @@ static std::unique_ptr<pool> instance;
 
 bool start(dpp::cluster& bot, size_t count, const std::string& user, const std::string& password, const std::string& database, const std::string& host, int port, const std::string& socket, const std::string& mysql_init, const std::string& mariadb_init) {
 	if (instance) {
-	       return false;
+		return false;
 	}
 	auto p = std::make_unique<pool>(bot, count, user, password, database, socket, mysql_init, mariadb_init);
 	if (!p->start(host, port)) {
-	       return false;
+		return false;
 	}
 	instance = std::move(p);
 	return true;
@@ -1220,7 +1177,7 @@ void submit(const std::string& sql, const paramlist& parameters, const std::func
 
 void stop() {
 	if (instance) {
-	       instance->stop();
+		instance->stop();
 	}
 }
 
