@@ -24,6 +24,41 @@
 namespace db::mysql_wire {
 
 /**
+ * @brief Delay in seconds before attempting reconnection
+ */
+constexpr time_t reconnect_delay = 1;
+
+/**
+ * @brief Connection pool maintenance interval in seconds
+ */
+constexpr time_t maintenance_interval = 1;
+
+/**
+ * @brief Query duration in seconds above which a warning is logged
+ */
+constexpr double slow_query_threshold = 0.75;
+
+/**
+ * @brief Socket receive buffer size in bytes
+ */
+constexpr size_t read_buffer_size = 32 * 1024;
+
+/**
+ * @brief Maximum accepted result column count
+ */
+constexpr size_t max_result_columns = 65535;
+
+/**
+ * @brief Maximum TCP port number
+ */
+constexpr int max_tcp_port = 65535;
+
+/**
+ * @brief Default MySQL TCP port
+ */
+constexpr int default_mysql_port = 3306;
+
+/**
  * @brief Initialise the asynchronous MySQL connection pool
  *
  * Registers its wake descriptor and periodic maintenance with the D++

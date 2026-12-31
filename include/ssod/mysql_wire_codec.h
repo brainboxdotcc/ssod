@@ -51,6 +51,102 @@ struct protocol_error : std::runtime_error {
 	using std::runtime_error::runtime_error;
 };
 
+/* Additional client capability flags */
+constexpr uint32_t CLIENT_LONG_PASSWORD = 0x00000001;
+constexpr uint32_t CLIENT_LONG_FLAG = 0x00000004;
+constexpr uint32_t CLIENT_TRANSACTIONS = 0x00002000;
+constexpr uint32_t CLIENT_MULTI_RESULTS = 0x00020000;
+constexpr uint32_t CLIENT_PS_MULTI_RESULTS = 0x00040000;
+
+/* Protocol version and packet markers */
+constexpr uint8_t PROTOCOL_VERSION = 10;
+constexpr uint8_t PACKET_OK = 0x00;
+constexpr uint8_t PACKET_EOF = 0xfe;
+constexpr uint8_t PACKET_ERR = 0xff;
+constexpr uint8_t BINARY_ROW_HEADER = 0x00;
+
+/* MySQL commands */
+constexpr uint8_t COM_QUERY = 0x03;
+constexpr uint8_t COM_PING = 0x0e;
+constexpr uint8_t COM_STMT_PREPARE = 0x16;
+constexpr uint8_t COM_STMT_EXECUTE = 0x17;
+
+/* Authentication exchange */
+constexpr uint8_t AUTH_SWITCH_REQUEST = 0xfe;
+constexpr uint8_t AUTH_MORE_DATA = 0x01;
+constexpr uint8_t AUTH_REQUEST_PUBLIC_KEY = 0x02;
+constexpr uint8_t AUTH_FAST_SUCCESS = 0x03;
+constexpr uint8_t AUTH_FULL_REQUIRED = 0x04;
+
+/* Length-encoded integer prefixes */
+constexpr uint8_t LENENC_NULL = 0xfb;
+constexpr uint8_t LENENC_UINT16 = 0xfc;
+constexpr uint8_t LENENC_UINT24 = 0xfd;
+constexpr uint8_t LENENC_UINT64 = 0xfe;
+constexpr uint8_t LENENC_INVALID = 0xff;
+
+/* Connection collations */
+constexpr uint8_t COLLATION_UTF8MB4_GENERAL_CI = 45;
+constexpr uint8_t COLLATION_UTF8MB4_0900_AI_CI = 255;
+
+/* Prepared statement execution */
+constexpr uint8_t CURSOR_TYPE_NO_CURSOR = 0;
+constexpr uint8_t NEW_PARAMS_BOUND = 1;
+
+/* MySQL column types */
+constexpr uint8_t MYSQL_TYPE_DECIMAL = 0;
+constexpr uint8_t MYSQL_TYPE_TINY = 1;
+constexpr uint8_t MYSQL_TYPE_SHORT = 2;
+constexpr uint8_t MYSQL_TYPE_LONG = 3;
+constexpr uint8_t MYSQL_TYPE_FLOAT = 4;
+constexpr uint8_t MYSQL_TYPE_DOUBLE = 5;
+constexpr uint8_t MYSQL_TYPE_NULL = 6;
+constexpr uint8_t MYSQL_TYPE_TIMESTAMP = 7;
+constexpr uint8_t MYSQL_TYPE_LONGLONG = 8;
+constexpr uint8_t MYSQL_TYPE_INT24 = 9;
+constexpr uint8_t MYSQL_TYPE_DATE = 10;
+constexpr uint8_t MYSQL_TYPE_TIME = 11;
+constexpr uint8_t MYSQL_TYPE_DATETIME = 12;
+constexpr uint8_t MYSQL_TYPE_YEAR = 13;
+constexpr uint8_t MYSQL_TYPE_NEWDATE = 14;
+constexpr uint8_t MYSQL_TYPE_VARCHAR = 15;
+constexpr uint8_t MYSQL_TYPE_BIT = 16;
+constexpr uint8_t MYSQL_TYPE_JSON = 245;
+constexpr uint8_t MYSQL_TYPE_NEWDECIMAL = 246;
+constexpr uint8_t MYSQL_TYPE_ENUM = 247;
+constexpr uint8_t MYSQL_TYPE_SET = 248;
+constexpr uint8_t MYSQL_TYPE_TINY_BLOB = 249;
+constexpr uint8_t MYSQL_TYPE_MEDIUM_BLOB = 250;
+constexpr uint8_t MYSQL_TYPE_LONG_BLOB = 251;
+constexpr uint8_t MYSQL_TYPE_BLOB = 252;
+constexpr uint8_t MYSQL_TYPE_VAR_STRING = 253;
+constexpr uint8_t MYSQL_TYPE_STRING = 254;
+constexpr uint8_t MYSQL_TYPE_GEOMETRY = 255;
+
+/* Protocol field sizes */
+constexpr size_t PACKET_HEADER_SIZE = 4;
+constexpr size_t EOF_PACKET_SIZE = 5;
+constexpr size_t AUTH_CHALLENGE_SIZE = 20;
+constexpr size_t GREETING_RESERVED_SIZE = 10;
+constexpr size_t LOGIN_RESERVED_SIZE = 23;
+constexpr size_t SQLSTATE_FIELD_SIZE = 6;
+constexpr size_t COLUMN_FIXED_FIELDS_SIZE = 12;
+constexpr size_t BINARY_NULL_BITMAP_OFFSET = 2;
+
+/* Binary temporal payload sizes */
+constexpr uint8_t DATE_PAYLOAD_SIZE = 4;
+constexpr uint8_t DATETIME_PAYLOAD_SIZE = 7;
+constexpr uint8_t DATETIME_FRACTIONAL_PAYLOAD_SIZE = 11;
+constexpr uint8_t TIME_PAYLOAD_SIZE = 8;
+constexpr uint8_t TIME_FRACTIONAL_PAYLOAD_SIZE = 12;
+
+/* Validation and formatting limits */
+constexpr size_t RSA_PUBLIC_KEY_LIMIT = 16384;
+constexpr unsigned MAX_TIME_DAYS = 34;
+constexpr unsigned MAX_DECIMAL_PRECISION = 30;
+constexpr unsigned MAX_FRACTIONAL_DIGITS = 6;
+constexpr unsigned MAX_FRACTIONAL_SECONDS = 999999;
+
 /**
  * @brief Bounds-checked reader for the payload of a MySQL packet.
  *
